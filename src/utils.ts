@@ -13,6 +13,7 @@ export function formatBytes(value: number | null | undefined, digits = 1): strin
   if (!Number.isFinite(value) || Number(value) < 0) return '—';
   value = Number(value);
   if (value === 0) return '0 B';
+  if (value < 1) return '<1 B';
   const unit = Math.min(Math.floor(Math.log(value) / Math.log(1024)), BYTE_UNITS.length - 1);
   const amount = value / 1024 ** unit;
   return `${amount.toFixed(amount >= 100 || unit === 0 ? 0 : digits)} ${BYTE_UNITS[unit]}`;
@@ -53,7 +54,7 @@ export function formatTime(value: string | null | undefined, range?: string, loc
   }).format(date);
 }
 
-export function formatDateTime(value: string | null | undefined, locale?: 'ko' | 'en'): string {
+export function formatDateTime(value: string | null | undefined, locale?: 'ko' | 'en', timeZoneName?: 'shortOffset'): string {
   const fallback = locale === 'ko' ? '시각 미확인' : 'Unknown time';
   if (!value) return fallback;
   const date = new Date(value);
@@ -64,6 +65,7 @@ export function formatDateTime(value: string | null | undefined, locale?: 'ko' |
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
+    timeZoneName,
   }).format(date);
 }
 

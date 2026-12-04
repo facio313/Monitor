@@ -155,7 +155,25 @@ The dashboard provides:
   current-boot evidence, last-known samples, and selected-range observations. Named danger/caution
   links open reload-safe subsystem guidance with the problem, likely symptoms,
   resolution checks, collected evidence, and a jump to the related data grid;
-- stale-data and refresh-error indicators and one-minute visible-tab refreshes;
+- a summary view with current resource readings, a priority finding, host load,
+  network and disk throughput, uptime, and the period utilization chart.
+  Operators can filter findings by severity, open their evidence, switch to all
+  instruments, or directly inspect raw samples.
+  The selected view and time range can be bookmarked;
+- per-account, browser-local watch limits for CPU, memory, disk use and device
+  temperature. The comparison uses the latest observed value and highlights
+  readings at or above the chosen limit. Stale and missing values carry their
+  own labels. The host's rule pack continues to evaluate shared alerts;
+- selectable 30-second, one-minute (default), five-minute and manual display
+  refresh. Hidden tabs suspend automatic refresh. The display uses the server's
+  observation age and freshness limit to expire even a manually paused reading;
+- a resource summary with last, mean and peak values calculated from retained
+  observations. A peak links to its timestamped readings. The inspector pages
+  through the normalized observations by UTC date, including network and disk
+  rates. Summary timestamps show the viewer's local UTC offset so they can be
+  matched to the raw table. The observed span and longest interval between
+  adjacent samples use the full retained history before chart downsampling. Inspection holds its
+  time window while the live dashboard refreshes;
 - a desktop 12-column adaptive GridStack layout. At 1024px and below it becomes
   a natural-height two-column reading flow, and at 640px and below a one-column
   flow, so saved desktop row heights cannot clip tablet or phone content.
@@ -953,6 +971,7 @@ GET    /monitor/api/auth/session
 DELETE /monitor/api/auth/session
 POST   /monitor/api/auth/password
 GET    /monitor/api/dashboard?range=1h|24h|7d|30d
+GET    /monitor/api/telemetry-samples?from=<UTC-ISO>&to=<UTC-ISO>&page=1
 GET    /monitor/api/generic-logs               # authenticated, safe-snapshot cache, 20 reads/min/IP
 GET    /monitor/api/infrastructure-ledger      # admin/chief-admin in SSO mode
 GET    /monitor/api/operations/auth-inventory  # admin/chief-admin, aggregate only

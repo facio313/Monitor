@@ -1297,9 +1297,9 @@ describe('operational health presentation', () => {
       onNavigate: vi.fn(),
     }));
 
-    expect(markup).toContain('분리 관제 패널');
+    expect(markup).toContain('role="group" aria-label="심각도별 알림 보기"');
     expect(markup).toContain('위험·주의 알림');
-    expect(markup).toContain('기본 계기와 분리');
+    expect(markup).toContain('aria-pressed="true"><b class="count-all"');
     expect(markup).toContain('href="/monitor/details/reliability?range=7d"');
     expect(markup).toContain('전체 진단 보기');
     expect(markup).not.toContain('health-finding-grid');
@@ -1322,9 +1322,13 @@ describe('operational health presentation', () => {
     const markup = renderToStaticMarkup(createElement(OperationalHealthOverview, {
       findings, locale: 'en', range: '24h', onNavigate: vi.fn(),
     }));
-    expect(markup.match(/class="health-more-link/g)).toHaveLength(3);
-    for (const finding of findings.slice(0, 3)) expect(markup).toContain(`issue-${finding.id}`);
-    expect(markup).not.toContain(`issue-${findings[3].id}`);
+    const [primary, folded] = markup.split('<details class="health-overview-remaining">');
+    expect(primary.match(/class="health-more-link/g)).toHaveLength(3);
+    for (const finding of findings.slice(0, 3)) expect(primary).toContain(`issue-${finding.id}`);
+    for (const finding of findings.slice(3)) {
+      expect(primary).not.toContain(`issue-${finding.id}`);
+      expect(folded).toContain(`issue-${finding.id}`);
+    }
     expect(markup).toContain(`${findings.filter((finding) => finding.level === 'danger').length} danger`);
     expect(markup).toContain('href="/monitor/details/reliability?range=24h"');
   });

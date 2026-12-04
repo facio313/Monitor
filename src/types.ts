@@ -250,6 +250,7 @@ export interface DashboardPayload {
   generatedAt: string;
   range: TimeRange;
   stale: boolean;
+  staleAfterMs?: number;
   latestObservedAt: string | null;
   agent: AgentHeartbeatSummary;
   host: {
@@ -265,6 +266,7 @@ export interface DashboardPayload {
   series: TelemetrySample[];
   telemetrySummary: TelemetrySummary;
   incidents: PeakIncident[];
+  disksObservedAt?: string | null;
   disks: DiskUsage[];
   containerCollection: {
     status: 'fresh' | 'last-known' | 'unavailable' | 'permission-denied';
@@ -367,6 +369,7 @@ export interface RemoteAgentInventoryResponse {
 
 export interface TelemetrySummary {
   sampleCount: number;
+  validSamples?: Record<'cpuPercent' | 'memoryPercent' | 'temperatureC' | 'load1', number>;
   cpuAveragePercent: number | null;
   cpuPeakPercent: number | null;
   memoryAveragePercent: number | null;
@@ -379,6 +382,8 @@ export interface TelemetrySummary {
   networkTransmittedBytes: number;
   diskReadBytes: number;
   diskWrittenBytes: number;
+  longestInterval?: { from: string; to: string; durationMs: number } | null;
+  rateIntervals?: Record<'networkReceivedBytes' | 'networkTransmittedBytes' | 'diskReadBytes' | 'diskWrittenBytes', number>;
 }
 
 export interface ReliabilitySummary {

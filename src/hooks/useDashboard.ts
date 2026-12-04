@@ -1,75 +1,56 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, getDashboard } from '../api';
-import type { DashboardPayload, TimeRange } from '../types';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { TimeRange } from '../types';
+import {
+  CADENCE_STORAGE_KEY, createDashboardRequest, isRefreshCadence, scheduleDashboardRefresh,
+  type DashboardSnapshot, type RefreshCadence,
+} from './dashboard-refresh';
 
-const REFRESH_INTERVAL = 60_000;
-
-export interface DashboardState {
-  data: DashboardPayload | null;
-  error: string | null;
+export interface DashboardState extends Omit<DashboardSnapshot, 'range'> {
   initialLoading: boolean;
-  refreshing: boolean;
-  lastUpdated: Date | null;
   refresh: () => Promise<void>;
+  cadence: RefreshCadence;
+  setCadence: (next: RefreshCadence) => void;
 }
-export function useDashboard(range: TimeRange, onUnauthorized: () => void): DashboardState {
-  const [data, setData] = useState<DashboardPayload | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [initialLoading, setInitialLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const controllerRef = useRef<AbortController | null>(null);
-  const lastUpdatedRef = useRef<number>(0);
 
-  const refresh = useCallback(async () => {
-    controllerRef.current?.abort();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    setRefreshing(true);
+function readCadence(): RefreshCadence {
+  try {
+    const stored = window.localStorage.getItem(CADENCE_STORAGE_KEY);
+    if (isRefreshCadence(stored)) return stored;
+  } catch {
+    // Browser storage may be unavailable. The in-memory preference still works.
+  }
+  return '1m';
+}
+
+export function useDashboard(range: TimeRange, onUnauthorized: () => void): DashboardState {
+  const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
+  const [cadence, setCurrentCadence] = useState<RefreshCadence>(readCadence);
+  const request = useMemo(() => createDashboardRequest(range, setSnapshot, onUnauthorized), [range, onUnauthorized]);
+
+  const setCadence = useCallback((next: RefreshCadence) => {
+    setCurrentCadence(next);
     try {
-      const payload = await getDashboard(range, controller.signal);
-      setData(payload);
-      setError(null);
-      const updated = Date.now();
-      lastUpdatedRef.current = updated;
-      setLastUpdated(new Date(updated));
-    } catch (requestError) {
-      if (requestError instanceof DOMException && requestError.name === 'AbortError') return;
-      if (requestError instanceof ApiError && requestError.status === 401) {
-        onUnauthorized();
-        return;
-      }
-      setError(requestError instanceof Error ? requestError.message : 'Telemetry is temporarily unavailable.');
-    } finally {
-      if (controllerRef.current === controller) {
-        setInitialLoading(false);
-        setRefreshing(false);
-      }
+      window.localStorage.setItem(CADENCE_STORAGE_KEY, next);
+    } catch {
+      // Keep the selected cadence for this session when storage is unavailable.
     }
-  }, [onUnauthorized, range]);
+  }, []);
 
   useEffect(() => {
-    setInitialLoading((current) => current || data === null);
-    void refresh();
+    void request.refresh();
+    return request.cancel;
+  }, [request]);
+  useEffect(() => scheduleDashboardRefresh(request, cadence), [request, cadence]);
 
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refresh();
-    }, REFRESH_INTERVAL);
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastUpdatedRef.current >= REFRESH_INTERVAL) {
-        void refresh();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      controllerRef.current?.abort();
-    };
-    // Refresh is recreated whenever the requested range changes.
-  }, [range, refresh]);
-
-  return { data, error, initialLoading, refreshing, lastUpdated, refresh };
+  const current = snapshot?.range === range ? snapshot : null;
+  return {
+    data: current?.data ?? null,
+    error: current?.error ?? null,
+    lastUpdated: current?.lastUpdated ?? null,
+    initialLoading: !current || (!current.data && current.refreshing),
+    refreshing: current?.refreshing ?? true,
+    refresh: request.refresh,
+    cadence,
+    setCadence,
+  };
 }

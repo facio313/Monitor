@@ -29,6 +29,9 @@ import { readInfrastructureLedger } from './infrastructure-ledger.js';
 import { readMonitoringCatalog } from './monitoring-catalog.js';
 import { readNetworkDiagnostics, NetworkDiagnosticsQueryError } from './network-diagnostics.js';
 import { readNotificationReports } from './notification-reports.js';
+import {
+  readResourceSamplePage, ResourceSampleQueryError, ResourceSampleRevisionError, ResourceSampleUnavailableError,
+} from './telemetry-samples.js';
 import { readSshAccess, SshAccessQueryError } from './ssh-access.js';
 import { inventoryLegacyAuth } from './legacy-auth.js';
 import { PasswordStore, PasswordStoreBusyError } from './password-store.js';
@@ -204,6 +207,7 @@ interface AuthorizedApplicationPrincipal {
 
 const API_KEY_EXACT_ROUTES = new Map<string, ApplicationApiKeyScope>([
   ['GET /monitor/api/dashboard', 'dashboard:read'],
+  ['GET /monitor/api/telemetry-samples', 'dashboard:read'],
   ['GET /monitor/api/monitoring-catalog', 'dashboard:read'],
   ['GET /monitor/api/generic-logs', 'logs:read'],
   ['GET /monitor/api/network-diagnostics', 'logs:read'],
@@ -1035,7 +1039,7 @@ export function createApp(options: AppOptions = {}) {
     response.status(204).end();
   });
 
-  app.get('/monitor/api/dashboard', (request, response) => {
+  function requireDashboardReader(request: Request, response: Response, next: NextFunction): void {
     if (apiKeyPrincipals.has(request)) {
       // The explicit bearer middleware already enforced dashboard:read.
     } else if (config.ssoEnabled) {
@@ -1056,6 +1060,10 @@ export function createApp(options: AppOptions = {}) {
         return;
       }
     }
+    next();
+  }
+
+  app.get('/monitor/api/dashboard', requireDashboardReader, (request, response) => {
     const requestedRange = request.query.range;
     if (typeof requestedRange !== 'string' || !DASHBOARD_RANGES.includes(requestedRange as DashboardRange)) {
       apiError(response, 400, 'INVALID_RANGE', 'range must be one of 1h, 24h, 7d, or 30d');
@@ -1069,27 +1077,23 @@ export function createApp(options: AppOptions = {}) {
     ));
   });
 
-  app.get('/monitor/api/monitoring-catalog', (request, response) => {
-    if (apiKeyPrincipals.has(request)) {
-      // The explicit bearer middleware already enforced dashboard:read.
-    } else if (config.ssoEnabled) {
-      const identity = trustedSsoIdentity(request, config.edgeSecret);
-      if (!identity) {
-        apiError(response, 401, 'AUTH_REQUIRED', 'Authentication required');
-        return;
-      }
-    } else {
-      const session = verifySession(
-        request,
-        localAuth!.sessionSecret,
-        localAuth!.passwordStore.sessionEpoch,
-        now(),
-      );
-      if (!session) {
-        apiError(response, 401, 'AUTH_REQUIRED', 'Authentication required');
-        return;
+  app.get('/monitor/api/telemetry-samples', requireDashboardReader, genericLogReadLimiter, (request, response) => {
+    try {
+      response.status(200).json(readResourceSamplePage(config.dataDir, request.query, now()));
+    } catch (error) {
+      if (error instanceof ResourceSampleQueryError) {
+        apiError(response, 400, 'INVALID_TELEMETRY_QUERY', 'Invalid resource observation query');
+      } else if (error instanceof ResourceSampleRevisionError) {
+        apiError(response, 409, 'TELEMETRY_SAMPLES_CHANGED', 'The retained observations have changed');
+      } else if (error instanceof ResourceSampleUnavailableError) {
+        apiError(response, 503, 'TELEMETRY_SAMPLES_UNAVAILABLE', 'Resource observation history is unavailable');
+      } else {
+        throw error;
       }
     }
+  });
+
+  app.get('/monitor/api/monitoring-catalog', requireDashboardReader, (_request, response) => {
     const catalog = readMonitoringCatalog(config.dataDir, options.monitoringCatalogOwnerUid);
     if (!catalog) {
       apiError(response, 503, 'MONITORING_CATALOG_UNAVAILABLE', 'Monitoring catalog is unavailable');

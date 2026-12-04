@@ -416,6 +416,7 @@ export interface DashboardResponse {
   generatedAt: string;
   range: DashboardRange;
   stale: boolean;
+  staleAfterMs: number;
   latestObservedAt: string | null;
   agent: AgentHeartbeatSummary;
   host: {
@@ -438,6 +439,7 @@ export interface DashboardResponse {
   series: TelemetrySample[];
   telemetrySummary: {
     sampleCount: number;
+    validSamples: Record<'cpuPercent' | 'memoryPercent' | 'temperatureC' | 'load1', number>;
     cpuAveragePercent: number | null;
     cpuPeakPercent: number | null;
     memoryAveragePercent: number | null;
@@ -450,6 +452,8 @@ export interface DashboardResponse {
     networkTransmittedBytes: number;
     diskReadBytes: number;
     diskWrittenBytes: number;
+    longestInterval: { from: string; to: string; durationMs: number } | null;
+    rateIntervals: Record<'networkReceivedBytes' | 'networkTransmittedBytes' | 'diskReadBytes' | 'diskWrittenBytes', number>;
   };
   powerSummary: {
     sampleCount: number;
@@ -460,6 +464,7 @@ export interface DashboardResponse {
     underVoltageSampleCount: number;
     throttledSampleCount: number;
   };
+  disksObservedAt: string | null;
   disks: Array<{
     mount: string;
     totalBytes: number | null;

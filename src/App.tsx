@@ -1,11 +1,24 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { getSession, logout, type SessionInfo } from './api';
 import { BonifacioReturnLink } from './components/BonifacioReturnLink';
-import { MonitorDashboard } from './components/MonitorDashboard';
 import { Icon } from './components/Icon';
 import { LoginScreen } from './components/LoginScreen';
 import { monitorPageFromPath, monitorPathForPage, monitorRangeFromSearch } from './dashboard-model';
 import type { MonitorPage, TimeRange } from './types';
+
+const MonitorDashboard = lazy(() => import('./components/MonitorDashboard')
+  .then((module) => ({ default: module.MonitorDashboard })));
+
+function LoadingScreen({ children }: { children: string }) {
+  return (
+    <main className="boot-screen" aria-live="polite" lang="ko">
+      <BonifacioReturnLink />
+      <div className="brand-mark brand-mark-large"><Icon name="activity" size={26} /></div>
+      <div className="boot-pulse" aria-hidden="true" />
+      <p>{children}</p>
+    </main>
+  );
+}
 
 type SessionState = 'checking' | 'authenticated' | 'anonymous';
 
@@ -94,14 +107,7 @@ export default function App() {
   }
 
   if (session === 'checking') {
-    return (
-      <main className="boot-screen" aria-live="polite" lang="ko">
-        <BonifacioReturnLink />
-        <div className="brand-mark brand-mark-large"><Icon name="activity" size={26} /></div>
-        <div className="boot-pulse" aria-hidden="true" />
-        <p>보안 세션과 계기판을 확인하는 중…</p>
-      </main>
-    );
+    return <LoadingScreen>보안 세션 확인 중…</LoadingScreen>;
   }
 
   if (session === 'anonymous') {
@@ -109,15 +115,17 @@ export default function App() {
   }
 
   return (
-    <MonitorDashboard
-      page={page}
-      navigationVersion={navigationVersion}
-      onNavigate={handleNavigate}
-      onLogout={handleLogout}
-      onPasswordChanged={handlePasswordChanged}
-      onUnauthorized={handleUnauthorized}
-      ssoEnabled={authMode === 'sso'}
-      viewer={viewer}
-    />
+    <Suspense fallback={<LoadingScreen>관제 화면을 불러오는 중…</LoadingScreen>}>
+      <MonitorDashboard
+        page={page}
+        navigationVersion={navigationVersion}
+        onNavigate={handleNavigate}
+        onLogout={handleLogout}
+        onPasswordChanged={handlePasswordChanged}
+        onUnauthorized={handleUnauthorized}
+        ssoEnabled={authMode === 'sso'}
+        viewer={viewer}
+      />
+    </Suspense>
   );
 }

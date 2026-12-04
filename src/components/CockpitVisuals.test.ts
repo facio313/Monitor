@@ -6,6 +6,9 @@ import type { ContainerStatus, DashboardPayload, DiskUsage, SystemEventCount, Sy
 import { formatDateTime } from '../utils';
 import {
   containerUtilizationChartRows,
+  StorageWidget,
+  ResourceWidget,
+  NetworkWidget,
   ContainersWidget,
   ContainerStatusTable,
   CurrentTrafficWidget,
@@ -419,6 +422,41 @@ describe('current traffic presentation', () => {
 });
 
 describe('missing telemetry presentation', () => {
+  it('explains a range containing samples without readings for the selected chart', () => {
+    const generatedAt = '2026-11-01T00:00:00Z';
+    const data = {
+      series: [{ timestamp: generatedAt, cpuPercent: null, memoryPercent: null }],
+      telemetrySummary: { sampleCount: 1 }, generatedAt,
+    } as unknown as DashboardPayload;
+    const markup = renderToStaticMarkup(createElement(ResourceWidget, { data, range: '1h', locale: 'en', onOpen: () => {} }));
+    expect(markup).toContain('No readings for the selected metrics.');
+    expect(markup).not.toContain('No samples in this range.');
+  });
+
+  it('keeps an observed sub-byte transfer rate distinct from zero and unknown', () => {
+    const data = {
+      ...reliabilityPayload(), latest: { networkRxBytesPerSecond: 0.5, networkTxBytesPerSecond: 0 },
+      telemetrySummary: {}, currentTraffic: [], series: [], generatedAt: '2026-11-01T00:00:00Z',
+    } as unknown as DashboardPayload;
+    const markup = renderToStaticMarkup(createElement(NetworkWidget, { data, range: '1h', locale: 'en', onOpen: () => {} }));
+    expect(markup).toContain('Receive now <strong>&lt;1 B/s');
+    expect(markup).not.toContain('undefined/s');
+  });
+
+  it('distinguishes unobserved transfers and mount modes from measured zeros', () => {
+    const data = {
+      ...reliabilityPayload(), range: '1h' as const, series: [], disks: [], generatedAt: '2026-11-01T00:00:00Z',
+      telemetrySummary: {
+        sampleCount: 2, diskReadBytes: 0, diskWrittenBytes: 0,
+        rateIntervals: { diskReadBytes: 0, diskWrittenBytes: 1 },
+      },
+    } as unknown as DashboardPayload;
+    const markup = renderToStaticMarkup(createElement(StorageWidget, { data, range: '1h', locale: 'en', onOpen: () => {} }));
+    expect(markup).toContain('Range read <strong>—');
+    expect(markup).toContain('Range written <strong>0 B');
+    expect(markup).toContain('Read-only <strong class="">—');
+  });
+
   it('does not turn unreported disk usage into a zero-percent vital or capacity bar', () => {
     const disks: DiskUsage[] = [
       { mount: '/unknown', totalBytes: null, usedBytes: null, availableBytes: null, usedPercent: null, inodeUsedPercent: null, readOnly: null },

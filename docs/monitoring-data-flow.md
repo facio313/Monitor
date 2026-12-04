@@ -116,7 +116,7 @@ flowchart LR
 | DF-05 | 부분 통과 | incident의 7-reason lifecycle, 82-rule evaluator와 deterministic finite delivery outbox/별도 worker가 연결됐다. rule CRUD/override, 반복 silence와 실제 운영 채널 config/readback은 남아 있다. |
 | DF-06 | 부분 통과 | atomic file/journal/retention은 있으나 full backup/restore와 ENOSPC degradation이 없다. |
 | DF-07 | 부분 통과 | bounded normalization은 있으나 sync N-file scan, request budget/cache/load proof가 없다. |
-| DF-08 | 부분 통과 | refresh abort/error UI는 있으나 wall timeout, offline cache, realtime stream이 없다. |
+| DF-08 | 부분 통과 | 화면 갱신 주기 선택, 30초 요청 제한, 실패 시 같은 기간의 마지막 정상 화면 유지를 지원한다. 브라우저 오프라인 캐시와 실시간 스트림은 없다. |
 | DF-09 | 구현 완료(제한 범위) | chief-admin→gateway→fixed APT worker의 현재 package-action 범위에서 queue/audit/failure path가 연결된다. 일반 remote action은 아니다. |
 | DF-10 | 부분 통과/검증 불가 | CI는 amd64+arm64 manifest와 플랫폼별 scan을 정의하지만 external dispatcher rollback/readiness readback은 저장소만으로 검증할 수 없다. |
 | DF-11 | 부분 통과 | optional central server는 enrollment/rotation/revoke/heartbeat, dedup/reorder/skew, encrypted finite queue/event reserve를 구현하고 별도 client package는 bounded offline spool/stable retry를 구현한다. external mTLS/PKI 운영 배포, collector adapter와 downstream consumer가 없어 end-to-end fleet transport 완료는 아니다. |
@@ -132,12 +132,18 @@ flowchart LR
 | DF-05 | Incident/rule evaluation and delivery | latest metrics + reduced evidence + private state → incident lifecycle, 82-rule transition → finite SQLite outbox → channel adapter | collector run마다 enqueue; delivery timer는 이전 run 종료 15초 뒤, run 45초/batch 10 기본 | incident/rule replay, deterministic event/channel idempotency, leases, timeout, bounded exponential backoff+jitter, terminal counters | evaluation/publication과 network 전송이 분리된다. queue full/final failure는 operational signal. receiver ACK 뒤 local commit 전에는 at-least-once 재전송 가능 | reduced bounded evidence; secrets는 root-owned 별도 파일/env; worker만 network 사용; actual channel config는 운영 의존 |
 | DF-06 | File persistence | current/history/events/incidents → atomic files | 매 run; history 2,000/day; retention 30d | temp+fsync+rename, private pending journals, digest readback | ENOSPC/inode error 시 old atomic target이 남을 수 있으나 새 interval 유실. 전체 export backup/restore 없음 | root:cks 0640 public, private state 0600. SD write amplification은 측정 안 됨 |
 | DF-07 | API read | bounded JSON/JSONL files → `DashboardResponse` JSON over HTTP | request마다 sync read/parse; server request timeout 없음 | network retry 없음. API normalizes/sorts; current/history 동일 timestamp merge | 30d worst bound는 여러 파일 sync read로 event loop를 막을 수 있음. malformed source는 해당 data를 drop하고 shape 유지 | no-store, Helmet, auth required. local timezone formatting은 browser layer |
-| DF-08 | Browser refresh | `GET /monitor/api/dashboard?range=` → React state/charts | visible tab 60s; fetch `AbortController`지만 wall timeout 없음 | 새 refresh가 이전 fetch abort; 실패 후 next interval/manual refresh | browser/network/SSO failure는 기존 data와 error 표시. offline cache/buffer 없음 | same-origin credentials; client is arch-independent, low-end performance not measured |
+| DF-08 | Browser refresh | `GET /monitor/api/dashboard?range=` → React state/charts | 화면에서 수동·30초·1분(기본)·5분을 선택한다. 선택값은 브라우저에 보관하며 자동 갱신은 보이는 탭에서 실행한다. | 같은 기간의 동시 요청을 합치고 30초가 지나면 중단한다. 기간 변경 시 이전 요청을 취소한다. | 갱신 실패 시 해당 기간의 마지막 성공 데이터와 시각을 유지한다. 새 기간은 해당 조회가 성공해야 표시한다. 세션 만료 시 인증 화면으로 이동한다. | same-origin credentials. 화면 갱신과 수집기 실행 주기는 독립적이다. |
 | DF-09 | Host package action | authenticated JSON → Unix gateway → private queue → fixed APT plan/status/audit | API socket timeout은 `server/system-updates.ts`에서 bounded; queue depth 8; apt phases별 30s~10m, apply precommit 90m | queue request IDs, one-use plan nonce, terminal audit replay; arbitrary automatic retry 없음 | restart before apply invalidates in-memory nonce. worker crash terminalizes without replaying APT. package network failure yields failed status | chief-admin + exact same-origin + peer UID + fixed argv. Ubuntu/architecture is plan digest input |
 | DF-10 | Deployment | Git SHA amd64+arm64 manifest → GHCR → external dispatcher → Compose | CI 60m; SSH connect 15s/keepalive | concurrency no cancel; external rollback is documented but implementation external | GitHub/GHCR/DNS/SSH failure stops deploy. actual rollback/readiness proof cannot be reconstructed from repo | both platform entries and per-platform critical scans are source-gated |
 | DF-11 | Optional central admission | strict agent JSON/gzip + proxy certificate headers → encrypted queue | body/record/rate/skew/backfill bounds; control state 4MiB plaintext/6MiB envelope | stable batch/record digest dedup, conflict on changed content, lower sequence counted | finite entry/byte/idempotency limits return 429; state size is preflighted before encryption/queue write; event reserve; heartbeat bypass | SSO admin token issue; domain-separated agent proxy secret + verified fingerprint; AES-256-GCM files; disabled by default |
 
 ## 데이터 구조
+
+### 기간 요약과 원본 표본
+
+대시보드 API는 차트에 표시할 점을 줄이기 전에 전체 기간의 표본에서 평균, 최고값, 유효 표본 수와 관측 구간을 계산한다. 값이 누락된 표본은 해당 지표의 평균에서 제외한다. 실제 관측 구간에는 첫 표본과 마지막 표본의 시각, 연속한 두 표본 사이의 최장 간격을 표시한다.
+
+인증된 사용자가 ‘원본 표본’을 열면 화면은 조회 구간을 고정한다. `GET /monitor/api/telemetry-samples`는 그 구간 안에서 UTC 날짜별 측정값을 한 페이지에 최대 20개씩 최신순으로 돌려준다. 요약은 브라우저 현지 시각과 UTC 오프셋으로 표시하고 표는 UTC를 사용한다. 보관 자료가 바뀌어 다음 페이지를 이어 읽을 수 없으면 화면에서 첫 페이지를 다시 열 수 있다.
 
 ### Collector public snapshot
 
@@ -212,7 +218,7 @@ normalizer와 전용 API/UI에는 아직 노출되지 않는다.
 
 | 단절 지점 | 현재 동작 | 복구 | 결손 |
 | --- | --- | --- | --- |
-| Browser ↔ Nginx/API | fetch error, 기존 화면과 error indicator; 60초 후 재시도 | 다음 visible refresh/manual | server 데이터는 유지, browser 실시간성만 손실 |
+| Browser ↔ Nginx/API | 화면에 오류와 해당 기간의 마지막 정상 응답 시각 표시 | 선택한 자동 갱신 주기 또는 수동 재시도 | server 데이터는 유지, browser 실시간성만 손실 |
 | Central SSO ↔ Nginx | 인증 진입/refresh 실패. app은 trusted header 없으면 거부 | SSO 복구 후 새 request | telemetry 손실 없음; 사용자 접근 불가 |
 | Docker Unix socket | exporter 실패 시 이전 admitted list를 typed last-known/permission 상태로 유지하거나 no-prior unavailable 표시; host publication은 계속 | 다음 timer가 전체 project list 재시도 | Docker interval만 결손이며 last-known을 current로 평가하면 안 됨 |
 | APT repositories | check/apply status 실패, raw output 미공개 | operator 재요청; 자동 exponential retry 없음 | package action만 실패; telemetry는 독립 |

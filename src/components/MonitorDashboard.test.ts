@@ -69,7 +69,19 @@ describe('monitor overview composition', () => {
     expect(markup).toContain('aria-label="Change password"');
     expect(markup).toContain('aria-label="Sign out"');
     expect(markup).toContain('class="system-strip');
-    expect(markup).toContain('data-renderer="monochrome-density-grain-wave"');
+    expect(markup).toContain('Awaiting data');
+    expect(markup).toContain('href="/monitor/?range=24h&amp;view=instruments"');
+    expect(markup).toContain('href="/monitor/?range=24h&amp;view=samples"');
+    expect(markup).toContain('Display refresh');
+    expect(markup).not.toContain('data-renderer="monochrome-density-grain-wave"');
+    window.location.search = '?range=1h&view=instruments';
+    const instruments = renderToStaticMarkup(createElement(MonitorDashboard, {
+      page: 'overview', navigationVersion: 0, onNavigate: () => undefined,
+      onLogout: async () => undefined, onPasswordChanged: () => undefined,
+      onUnauthorized: () => undefined, viewer,
+    }));
+    expect(instruments).toContain('data-renderer="monochrome-density-grain-wave"');
+    expect(instruments).toContain('overview-view-instruments');
   });
 
   it('moves operational evidence into a sticky alert rail above the primary instruments and restores the mobile traffic table as a scroller', () => {
@@ -154,7 +166,8 @@ describe('monitor overview composition', () => {
       source.indexOf('<InfrastructureObservability'),
       source.indexOf('<InfrastructureLedger'),
     );
-    expect(observability).toContain('data={observabilityData}');
-    expect(observability).not.toContain('data={data}');
+    expect(source).toContain('const data = useSnapshotAge(snapshot, lastUpdated)');
+    expect(observability).toContain('data={data}');
+    expect(observability).not.toContain('data={snapshot}');
   });
 });

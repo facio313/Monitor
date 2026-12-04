@@ -786,6 +786,23 @@ describe('authentication', () => {
 });
 
 describe('dashboard ingestion', () => {
+  it('keeps undated volume readings separate from a fresh history sample', async () => {
+    const directory = dataDirectory();
+    writeFileSync(join(directory, 'current.json'), JSON.stringify({
+      disks: [{ mount: '/', usedPercent: 95 }],
+    }));
+    writeFileSync(join(directory, 'history', '2026-08-19.jsonl'), JSON.stringify({
+      timestamp: '2026-08-19T11:59:00Z', cpuPercent: 5,
+    }));
+    const app = appFor(directory);
+    const cookie = await loginCookie(app);
+    const { body } = await request(app).get('/monitor/api/dashboard?range=1h').set('Cookie', cookie).expect(200);
+    expect(body).toMatchObject({
+      stale: false, latestObservedAt: '2026-08-19T11:59:00.000Z', disksObservedAt: null,
+      disks: [{ mount: '/', usedPercent: 95 }],
+    });
+  });
+
   it('handles missing and malformed collector data gracefully', async () => {
     const directory = dataDirectory();
     writeFileSync(join(directory, 'current.json'), '{invalid');
@@ -831,6 +848,8 @@ describe('dashboard ingestion', () => {
     });
     expect(response.body.telemetrySummary).toEqual({
       sampleCount: 0,
+      longestInterval: null,
+      validSamples: { cpuPercent: 0, memoryPercent: 0, temperatureC: 0, load1: 0 },
       cpuAveragePercent: null,
       cpuPeakPercent: null,
       memoryAveragePercent: null,
@@ -839,6 +858,7 @@ describe('dashboard ingestion', () => {
       temperaturePeakC: null,
       load1Average: null,
       load1Peak: null,
+      rateIntervals: { networkReceivedBytes: 0, networkTransmittedBytes: 0, diskReadBytes: 0, diskWrittenBytes: 0 },
       networkReceivedBytes: 0,
       networkTransmittedBytes: 0,
       diskReadBytes: 0,
@@ -1129,6 +1149,7 @@ describe('dashboard ingestion', () => {
       'diskReadBytesPerSecond',
       'diskWriteBytesPerSecond',
     ]);
+    expect(response.body.disksObservedAt).toBe('2026-08-19T11:59:00.000Z');
     expect(response.body.disks[0].usedPercent).toBe(50);
     expect(response.body.disks[0]).toEqual({
       mount: '/', totalBytes: 2, usedBytes: 1, availableBytes: 1, usedPercent: 50,
@@ -1627,6 +1648,7 @@ describe('dashboard ingestion', () => {
       memoryPressureFullAvg10: index === 702 ? 62.5 : 0,
       ioPressureSomeAvg10: index === 703 ? 82.5 : 0,
       networkRxBytesPerSecond: index === 333 ? 98_000_000 : 1_000,
+      networkTxBytesPerSecond: 0,
       networkRxErrorsPerSecond: index === 704 ? 12.5 : 0,
       networkTxErrorsPerSecond: index === 705 ? 10.5 : 0,
       networkRxDroppedPerSecond: index === 706 ? 8.5 : 0,
@@ -1662,6 +1684,14 @@ describe('dashboard ingestion', () => {
       throttledSampleCount: 0,
     });
     expect(response.body.telemetrySummary.sampleCount).toBe(1_000);
+    expect(response.body.telemetrySummary.longestInterval).toEqual({
+      from: samples[0]!.timestamp, to: samples[1]!.timestamp, durationMs: 3_000,
+    });
+    expect(response.body.telemetrySummary.rateIntervals).toEqual({
+      networkReceivedBytes: 999, networkTransmittedBytes: 999, diskReadBytes: 0, diskWrittenBytes: 999,
+    });
+    expect(response.body.telemetrySummary.networkTransmittedBytes).toBe(0);
+    expect(response.body.telemetrySummary.diskReadBytes).toBe(0);
     expect(response.body.telemetrySummary.cpuAveragePercent).toBeCloseTo(
       samples.reduce((sum, sample) => sum + sample.cpu.percent, 0) / samples.length,
     );

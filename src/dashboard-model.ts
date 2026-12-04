@@ -51,6 +51,13 @@ export function operationalAssessmentPresentation(page: MonitorPage): Operationa
   return 'hidden';
 }
 
+export const RANGE_MILLISECONDS: Record<TimeRange, number> = {
+  '1h': 60 * 60_000,
+  '24h': 24 * 60 * 60_000,
+  '7d': 7 * 24 * 60 * 60_000,
+  '30d': 30 * 24 * 60 * 60_000,
+};
+
 const TIME_RANGE_SET = new Set<TimeRange>(['1h', '24h', '7d', '30d']);
 export const MONITOR_STALE_AFTER_MS = 5 * 60_000;
 
@@ -61,6 +68,32 @@ export function monitorRangeFromSearch(search: string): TimeRange {
   } catch {
     return '24h';
   }
+}
+
+export const OVERVIEW_VIEWS = ['summary', 'instruments', 'samples'] as const;
+export type OverviewView = typeof OVERVIEW_VIEWS[number];
+
+export function overviewViewFromSearch(search: string): OverviewView {
+  const value = new URLSearchParams(search).get('view');
+  return value === 'instruments' || value === 'samples' ? value : 'summary';
+}
+
+export function overviewViewHref(view: OverviewView, range: TimeRange): string {
+  const query = new URLSearchParams({ range });
+  if (view !== 'summary') query.set('view', view);
+  return `${monitorPathForPage('overview')}?${query}`;
+}
+
+// Use the server's clock for sample age and the browser's clock for time since receipt.
+export function snapshotExpiresAt(
+  data: Pick<DashboardPayload, 'generatedAt' | 'latestObservedAt' | 'staleAfterMs'>,
+  receivedAt: number,
+): number {
+  const observedAt = Date.parse(data.latestObservedAt ?? '');
+  const generatedAt = Date.parse(data.generatedAt);
+  const maxAge = data.staleAfterMs ?? MONITOR_STALE_AFTER_MS;
+  if (!Number.isFinite(observedAt) || !Number.isFinite(generatedAt) || !Number.isFinite(maxAge)) return 0;
+  return receivedAt + maxAge - Math.max(0, generatedAt - observedAt);
 }
 
 export function monitorSnapshotIsStale(
@@ -287,13 +320,7 @@ function privilegeEntry(event: PrivilegeEvent, index: number): OperationalLogEnt
 
 export function operationalLogs(data: DashboardPayload): OperationalLogEntry[] {
   const generatedAt = Date.parse(data.generatedAt);
-  const rangeMilliseconds: Record<TimeRange, number> = {
-    '1h': 60 * 60_000,
-    '24h': 24 * 60 * 60_000,
-    '7d': 7 * 24 * 60 * 60_000,
-    '30d': 30 * 24 * 60 * 60_000,
-  };
-  const dockerCutoff = Number.isFinite(generatedAt) ? generatedAt - (rangeMilliseconds[data.range] ?? rangeMilliseconds['24h']) : Number.NEGATIVE_INFINITY;
+  const dockerCutoff = Number.isFinite(generatedAt) ? generatedAt - (RANGE_MILLISECONDS[data.range] ?? RANGE_MILLISECONDS['24h']) : Number.NEGATIVE_INFINITY;
   const dockerEntries = (data.dockerEvents ?? [])
     .filter((event) => {
       const occurredAt = Date.parse(event.occurredAt);

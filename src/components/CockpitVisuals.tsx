@@ -1,4 +1,5 @@
 import { useMemo, type ReactNode } from 'react';
+import { chartTimeAxis, chartTimeLabels, timeChartPoints } from '../chart-time';
 import { containerMemoryBytes, containerMemoryPercent } from '../container-memory';
 import {
   Area,
@@ -18,6 +19,7 @@ import {
   Tooltip,
   XAxis,
   YAxis,
+  type DotItemDotProps,
 } from 'recharts';
 import {
   agentHeartbeatDetail,
@@ -50,6 +52,7 @@ import type {
   SystemEventCount,
   SystemKernelStatus,
   SystemPcieStatus,
+  TelemetrySample,
   TimeRange,
 } from '../types';
 import {
@@ -103,15 +106,30 @@ function t(locale: MonitorLocale, ko: string, en: string): string {
   return localized(locale, ko, en);
 }
 
-function chartSeries(data: DashboardPayload, range: TimeRange, locale: MonitorLocale) {
-  return data.series.map((point) => ({
-    ...point,
-    label: formatTime(point.timestamp, range, locale),
-    fullTime: point.timestamp ? new Intl.DateTimeFormat(locale === 'ko' ? 'ko-KR' : 'en-US', {
-      dateStyle: 'medium',
-      timeStyle: 'medium',
-    }).format(new Date(point.timestamp)) : '—',
-  }));
+function useTelemetryChart(data: DashboardPayload, range: TimeRange, locale: MonitorLocale) {
+  const series = useMemo(() => timeChartPoints(data.series), [data.series]);
+  const labels = useMemo(() => chartTimeLabels(range, locale), [range, locale]);
+  const lastMs = series.at(-1)?.observedMs;
+  const axis = useMemo(() => chartTimeAxis(range, data.generatedAt, lastMs), [range, data.generatedAt, lastMs]);
+  const timeAxis = {
+    ...axis, type: 'number' as const, scale: 'linear' as const, dataKey: 'observedMs', tickFormatter: labels.tick,
+    stroke: CHART_COLORS.axis, minTickGap: 24, tickLine: false, axisLine: false,
+  };
+  function dotsFor(field: keyof TelemetrySample) {
+    if (series.length < 2 || series[0].observedMs === lastMs) return true;
+    const isolated = (index: number) => typeof series[index]?.[field] === 'number'
+      && series[index - 1]?.[field] == null && series[index + 1]?.[field] == null;
+    if (!series.some((_, index) => isolated(index))) return false;
+    return ({ cx, cy, stroke, index }: DotItemDotProps) => isolated(index)
+      ? <circle className="telemetry-isolated-dot" cx={cx} cy={cy} r={3} fill={stroke} /> : null;
+  }
+  return { series, timeAxis, timeLabel: labels.tooltip, dotsFor };
+}
+
+function observedByteTotal(summary: DashboardPayload['telemetrySummary'], field: keyof NonNullable<DashboardPayload['telemetrySummary']['rateIntervals']>): string {
+  // Older exporters lack coverage counts: a positive total still proves an observed interval.
+  const measured = summary.rateIntervals?.[field];
+  return formatBytes((measured === undefined ? summary[field] > 0 : measured > 0) ? summary[field] : null);
 }
 
 function decimal(value: number | null | undefined, digits = 2): string {
@@ -260,8 +278,10 @@ export function CockpitPanel({ title, description, icon, badge, detailPage, deta
   );
 }
 
-function ChartEmpty({ locale }: { locale: MonitorLocale }) {
-  return <div className="cockpit-chart-empty"><Icon name="activity" size={20} />{t(locale, '선택한 기간에 표본이 없습니다.', 'No samples in this range.')}</div>;
+function ChartEmpty({ locale, hasSamples = false }: { locale: MonitorLocale; hasSamples?: boolean }) {
+  return <div className="cockpit-chart-empty"><Icon name="activity" size={20} />{hasSamples
+    ? t(locale, '선택한 지표의 측정값이 없습니다.', 'No readings for the selected metrics.')
+    : t(locale, '선택한 기간에 표본이 없습니다.', 'No samples in this range.')}</div>;
 }
 
 function SelectionEmpty({ locale }: { locale: MonitorLocale }) {
@@ -378,7 +398,8 @@ export function ResourceWidget({ data, range, locale, onOpen }: VisualProps) {
   const detailVisible = useAdaptiveGridDetailVisibility();
   const cpuVisible = detailVisible('cpu');
   const memoryVisible = detailVisible('memory');
-  const series = useMemo(() => chartSeries(data, range, locale), [data, range, locale]);
+  const { series, timeAxis, timeLabel, dotsFor } = useTelemetryChart(data, range, locale);
+  const measured = series.some((point) => (cpuVisible && point.cpuPercent != null) || (memoryVisible && point.memoryPercent != null));
   const statistics = data.telemetrySummary;
   return (
     <CockpitPanel title={t(locale, '자원 사용 추세', 'Resource utilization')} description={t(locale, 'CPU와 메모리의 사용률 변화', 'CPU and memory utilization over time')} icon="cpu" badge={range.toUpperCase()} detailPage="resources" onOpen={onOpen} locale={locale}>
@@ -388,7 +409,7 @@ export function ResourceWidget({ data, range, locale, onOpen }: VisualProps) {
         {memoryVisible && <span>{t(locale, '최고 메모리', 'Peak memory')} <strong>{formatPercent(statistics.memoryPeakPercent, 1)}</strong></span>}
       </div>}
       <div className="cockpit-chart">
-        {!cpuVisible && !memoryVisible ? <SelectionEmpty locale={locale} /> : !series.length ? <ChartEmpty locale={locale} /> : (
+        {!cpuVisible && !memoryVisible ? <SelectionEmpty locale={locale} /> : !measured ? <ChartEmpty locale={locale} hasSamples={series.length > 0} /> : (
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={series} margin={{ top: 12, right: 12, left: -12, bottom: 0 }}>
               <defs>
@@ -396,14 +417,14 @@ export function ResourceWidget({ data, range, locale, onOpen }: VisualProps) {
                 <linearGradient id="v2MemoryFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={CHART_COLORS.violet} stopOpacity={0.3} /><stop offset="1" stopColor={CHART_COLORS.violet} stopOpacity={0.01} /></linearGradient>
               </defs>
               <CartesianGrid stroke={CHART_COLORS.grid} strokeDasharray="3 5" vertical={false} />
-              <XAxis dataKey="label" stroke={CHART_COLORS.axis} minTickGap={34} tickLine={false} axisLine={false} />
+              <XAxis {...timeAxis} />
               <YAxis domain={[0, 100]} stroke={CHART_COLORS.axis} tickFormatter={(value) => `${value}%`} tickLine={false} axisLine={false} width={42} />
-              <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={(_label, payload) => payload?.[0]?.payload?.fullTime ?? _label} formatter={(value: any, name: any) => [formatPercent(Number(value), 1), name]} />
+              <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={timeLabel} formatter={(value: any, name: any) => [formatPercent(Number(value), 1), name]} />
               <Legend />
               {cpuVisible && <ReferenceLine y={RESOURCE_THRESHOLDS.cpu.caution} stroke={CHART_COLORS.cyan} strokeDasharray="4 4" label={{ value: t(locale, 'CPU 주의', 'CPU caution'), fill: CHART_COLORS.cyan, fontSize: 10 }} />}
               {memoryVisible && <ReferenceLine y={RESOURCE_THRESHOLDS.memory.caution} stroke={CHART_COLORS.violet} strokeDasharray="4 4" label={{ value: t(locale, '메모리 주의', 'Memory caution'), fill: CHART_COLORS.violet, fontSize: 10 }} />}
-              {cpuVisible && <Area type="monotone" dataKey="cpuPercent" name="CPU" stroke={CHART_COLORS.cyan} fill="url(#v2CpuFill)" strokeWidth={2} />}
-              {memoryVisible && <Area type="monotone" dataKey="memoryPercent" name={t(locale, '메모리', 'Memory')} stroke={CHART_COLORS.violet} fill="url(#v2MemoryFill)" strokeWidth={2} />}
+              {cpuVisible && <Area dot={dotsFor('cpuPercent')} isAnimationActive={false} type="linear" dataKey="cpuPercent" name="CPU" stroke={CHART_COLORS.cyan} fill="url(#v2CpuFill)" strokeWidth={2} />}
+              {memoryVisible && <Area dot={dotsFor('memoryPercent')} isAnimationActive={false} type="linear" dataKey="memoryPercent" name={t(locale, '메모리', 'Memory')} stroke={CHART_COLORS.violet} fill="url(#v2MemoryFill)" strokeWidth={2} />}
             </AreaChart>
           </ResponsiveContainer>
         )}
@@ -416,7 +437,8 @@ export function LoadWidget({ data, range, locale, onOpen }: VisualProps) {
   const detailVisible = useAdaptiveGridDetailVisibility();
   const loadVisible = detailVisible('load');
   const temperatureVisible = detailVisible('temperature');
-  const series = useMemo(() => chartSeries(data, range, locale), [data, range, locale]);
+  const { series, timeAxis, timeLabel, dotsFor } = useTelemetryChart(data, range, locale);
+  const measured = series.some((point) => (loadVisible && (point.load1 != null || point.load5 != null || point.load15 != null)) || (temperatureVisible && point.temperatureC != null));
   return (
     <CockpitPanel title={t(locale, '부하와 온도', 'Load and thermal')} description={t(locale, '1·5·15분 부하와 기기 온도', '1, 5, and 15-minute load with device temperature')} icon="temperature" badge={range.toUpperCase()} detailPage="resources" onOpen={onOpen} locale={locale}>
       {loadVisible && <p className="cockpit-explainer"><Icon name="info" size={15} />{t(locale, '부하는 CPU 사용률이 아니라 실행 중·대기 중인 작업의 양입니다.', 'Load is queued and running work, not CPU percentage.')}</p>}
@@ -426,19 +448,19 @@ export function LoadWidget({ data, range, locale, onOpen }: VisualProps) {
         {temperatureVisible && <span>{t(locale, '최고 온도', 'Peak temperature')} <strong>{temperature(data.telemetrySummary.temperaturePeakC)}</strong></span>}
       </div>}
       <div className="cockpit-chart">
-        {!loadVisible && !temperatureVisible ? <SelectionEmpty locale={locale} /> : !series.length ? <ChartEmpty locale={locale} /> : (
+        {!loadVisible && !temperatureVisible ? <SelectionEmpty locale={locale} /> : !measured ? <ChartEmpty locale={locale} hasSamples={series.length > 0} /> : (
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={series} margin={{ top: 12, right: 10, left: -15, bottom: 0 }}>
               <CartesianGrid stroke={CHART_COLORS.grid} strokeDasharray="3 5" vertical={false} />
-              <XAxis dataKey="label" stroke={CHART_COLORS.axis} minTickGap={34} tickLine={false} axisLine={false} />
+              <XAxis {...timeAxis} />
               <YAxis yAxisId="load" stroke={CHART_COLORS.axis} tickLine={false} axisLine={false} width={42} />
               <YAxis yAxisId="temp" orientation="right" stroke={CHART_COLORS.axis} tickFormatter={(value) => `${value}°`} tickLine={false} axisLine={false} width={42} />
-              <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={(_label, payload) => payload?.[0]?.payload?.fullTime ?? _label} />
+              <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={timeLabel} />
               <Legend />
-              {loadVisible && <Line yAxisId="load" type="monotone" dataKey="load1" name={t(locale, '부하 1분', 'Load 1m')} stroke={CHART_COLORS.green} strokeWidth={2.2} dot={false} />}
-              {loadVisible && <Line yAxisId="load" type="monotone" dataKey="load5" name={t(locale, '부하 5분', 'Load 5m')} stroke={CHART_COLORS.cyan} strokeWidth={1.6} dot={false} />}
-              {loadVisible && <Line yAxisId="load" type="monotone" dataKey="load15" name={t(locale, '부하 15분', 'Load 15m')} stroke={CHART_COLORS.violet} strokeWidth={1.4} dot={false} />}
-              {temperatureVisible && <Line yAxisId="temp" type="monotone" dataKey="temperatureC" name={t(locale, '온도 °C', 'Temperature °C')} stroke={CHART_COLORS.orange} strokeWidth={1.8} strokeDasharray="5 3" dot={false} />}
+              {loadVisible && <Line yAxisId="load" type="linear" isAnimationActive={false} dataKey="load1" name={t(locale, '부하 1분', 'Load 1m')} stroke={CHART_COLORS.green} strokeWidth={2.2} dot={dotsFor('load1')} />}
+              {loadVisible && <Line yAxisId="load" type="linear" isAnimationActive={false} dataKey="load5" name={t(locale, '부하 5분', 'Load 5m')} stroke={CHART_COLORS.cyan} strokeWidth={1.6} dot={dotsFor('load5')} />}
+              {loadVisible && <Line yAxisId="load" type="linear" isAnimationActive={false} dataKey="load15" name={t(locale, '부하 15분', 'Load 15m')} stroke={CHART_COLORS.violet} strokeWidth={1.4} dot={dotsFor('load15')} />}
+              {temperatureVisible && <Line yAxisId="temp" type="linear" isAnimationActive={false} dataKey="temperatureC" name={t(locale, '온도 °C', 'Temperature °C')} stroke={CHART_COLORS.orange} strokeWidth={1.8} strokeDasharray="5 3" dot={dotsFor('temperatureC')} />}
             </ComposedChart>
           </ResponsiveContainer>
         )}
@@ -451,7 +473,8 @@ export function NetworkWidget({ data, range, locale, onOpen }: VisualProps) {
   const detailVisible = useAdaptiveGridDetailVisibility();
   const receiveVisible = detailVisible('receive');
   const transmitVisible = detailVisible('transmit');
-  const series = useMemo(() => chartSeries(data, range, locale), [data, range, locale]);
+  const { series, timeAxis, timeLabel, dotsFor } = useTelemetryChart(data, range, locale);
+  const measured = series.some((point) => (receiveVisible && point.networkRxBytesPerSecond != null) || (transmitVisible && point.networkTxBytesPerSecond != null));
   const stats = data.telemetrySummary;
   const errorRate = sumObserved([data.latest?.networkRxErrorsPerSecond, data.latest?.networkTxErrorsPerSecond]);
   const dropRate = sumObserved([data.latest?.networkRxDroppedPerSecond, data.latest?.networkTxDroppedPerSecond]);
@@ -463,13 +486,13 @@ export function NetworkWidget({ data, range, locale, onOpen }: VisualProps) {
     <CockpitPanel title={t(locale, '네트워크 처리량', 'Network throughput')} description={t(locale, '초당 송수신량과 기간 누적 추정치', 'Transfer rates with range totals estimated from samples')} icon="network" badge={t(locale, '초당', 'PER SECOND')} detailPage="network" onOpen={onOpen} locale={locale}>
       {(receiveVisible || transmitVisible) && <div className="cockpit-mini-summary">
         {receiveVisible && <span>{t(locale, '현재 수신', 'Receive now')} <strong>{formatRate(data.latest?.networkRxBytesPerSecond)}</strong></span>}
-        {receiveVisible && <span>{t(locale, '기간 수신', 'Range received')} <strong>{formatBytes(stats.networkReceivedBytes)}</strong></span>}
-        {transmitVisible && <span>{t(locale, '기간 송신', 'Range sent')} <strong>{formatBytes(stats.networkTransmittedBytes)}</strong></span>}
+        {receiveVisible && <span>{t(locale, '기간 수신', 'Range received')} <strong>{observedByteTotal(stats, 'networkReceivedBytes')}</strong></span>}
+        {transmitVisible && <span>{t(locale, '기간 송신', 'Range sent')} <strong>{observedByteTotal(stats, 'networkTransmittedBytes')}</strong></span>}
         <span>{t(locale, '오류·드롭', 'Errors and drops')} <strong className={faultTone === 'danger' ? 'value-danger' : faultTone === 'caution' ? 'value-caution' : ''}>{eventRate(faultRate)}</strong></span>
         <span>{t(locale, '최근 요청 / 5xx', 'Latest requests / 5xx')} <strong className={currentServerErrors ? 'value-danger' : ''}>{currentRequests.toLocaleString()} / {currentServerErrors.toLocaleString()}</strong></span>
       </div>}
       <div className="cockpit-chart">
-        {!receiveVisible && !transmitVisible ? <SelectionEmpty locale={locale} /> : !series.length ? <ChartEmpty locale={locale} /> : (
+        {!receiveVisible && !transmitVisible ? <SelectionEmpty locale={locale} /> : !measured ? <ChartEmpty locale={locale} hasSamples={series.length > 0} /> : (
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={series} margin={{ top: 12, right: 12, left: 4, bottom: 0 }}>
               <defs>
@@ -477,12 +500,12 @@ export function NetworkWidget({ data, range, locale, onOpen }: VisualProps) {
                 <linearGradient id="networkTxFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={CHART_COLORS.violet} stopOpacity={0.28} /><stop offset="1" stopColor={CHART_COLORS.violet} stopOpacity={0} /></linearGradient>
               </defs>
               <CartesianGrid stroke={CHART_COLORS.grid} strokeDasharray="3 5" vertical={false} />
-              <XAxis dataKey="label" stroke={CHART_COLORS.axis} minTickGap={34} tickLine={false} axisLine={false} />
+              <XAxis {...timeAxis} />
               <YAxis stroke={CHART_COLORS.axis} tickFormatter={(value) => formatRate(Number(value)).replace('/s', '')} tickLine={false} axisLine={false} width={58} />
-              <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(value: any, name: any) => [formatRate(Number(value)), name]} />
+              <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={timeLabel} formatter={(value: any, name: any) => [formatRate(Number(value)), name]} />
               <Legend />
-              {receiveVisible && <Area type="monotone" dataKey="networkRxBytesPerSecond" name={t(locale, '수신', 'Receive')} stroke={CHART_COLORS.cyan} fill="url(#networkRxFill)" strokeWidth={2} />}
-              {transmitVisible && <Area type="monotone" dataKey="networkTxBytesPerSecond" name={t(locale, '송신', 'Transmit')} stroke={CHART_COLORS.violet} fill="url(#networkTxFill)" strokeWidth={2} />}
+              {receiveVisible && <Area dot={dotsFor('networkRxBytesPerSecond')} isAnimationActive={false} type="linear" dataKey="networkRxBytesPerSecond" name={t(locale, '수신', 'Receive')} stroke={CHART_COLORS.cyan} fill="url(#networkRxFill)" strokeWidth={2} />}
+              {transmitVisible && <Area dot={dotsFor('networkTxBytesPerSecond')} isAnimationActive={false} type="linear" dataKey="networkTxBytesPerSecond" name={t(locale, '송신', 'Transmit')} stroke={CHART_COLORS.violet} fill="url(#networkTxFill)" strokeWidth={2} />}
             </AreaChart>
           </ResponsiveContainer>
         )}
@@ -538,7 +561,8 @@ export function StorageWidget({ data, range, locale, onOpen }: VisualProps) {
   const readVisible = detailVisible('read');
   const writeVisible = detailVisible('write');
   const ioVisible = readVisible || writeVisible;
-  const series = useMemo(() => chartSeries(data, range, locale), [data, range, locale]);
+  const { series, timeAxis, timeLabel } = useTelemetryChart(data, range, locale);
+  const measured = series.some((point) => (readVisible && point.diskReadBytesPerSecond != null) || (writeVisible && point.diskWriteBytesPerSecond != null));
   const diskBars = storageCapacityChartRows(data.disks);
   const reportedAvailable = data.disks.filter((disk) => typeof disk.availableBytes === 'number');
   const minimumAvailable = reportedAvailable.length
@@ -547,14 +571,16 @@ export function StorageWidget({ data, range, locale, onOpen }: VisualProps) {
   const inodeValues = data.disks.filter((disk) => typeof disk.inodeUsedPercent === 'number').map((disk) => disk.inodeUsedPercent as number);
   const maximumInode = inodeValues.length ? Math.max(...inodeValues) : null;
   const readOnlyCount = data.disks.filter((disk) => disk.readOnly === true).length;
+  const modesKnown = data.disks.length > 0 && data.disks.every((disk) => disk.readOnly != null);
+  const readOnlyLabel = modesKnown ? readOnlyCount.toLocaleString(locale) : readOnlyCount ? `≥ ${readOnlyCount}` : '—';
   return (
     <CockpitPanel title={t(locale, '저장장치', 'Storage')} description={t(locale, '볼륨 용량과 디스크 입출력', 'Volume capacity and disk I/O')} icon="database" badge={`${data.disks.length} VOL`} detailPage="storage" onOpen={onOpen} locale={locale}>
       {(capacityVisible || ioVisible) && <div className="cockpit-mini-summary">
-        {readVisible && <span>{t(locale, '기간 읽기', 'Range read')} <strong>{formatBytes(data.telemetrySummary.diskReadBytes)}</strong></span>}
-        {writeVisible && <span>{t(locale, '기간 쓰기', 'Range written')} <strong>{formatBytes(data.telemetrySummary.diskWrittenBytes)}</strong></span>}
+        {readVisible && <span>{t(locale, '기간 읽기', 'Range read')} <strong>{observedByteTotal(data.telemetrySummary, 'diskReadBytes')}</strong></span>}
+        {writeVisible && <span>{t(locale, '기간 쓰기', 'Range written')} <strong>{observedByteTotal(data.telemetrySummary, 'diskWrittenBytes')}</strong></span>}
         {capacityVisible && <span>{t(locale, '최소 가용', 'Tightest available')} <strong>{formatBytes(minimumAvailable)}</strong></span>}
         {capacityVisible && <span>{t(locale, '아이노드 최고', 'Highest inode use')} <strong>{formatPercent(maximumInode, 1)}</strong></span>}
-        {capacityVisible && <span>{t(locale, '읽기 전용', 'Read-only')} <strong className={readOnlyCount ? 'value-danger' : ''}>{readOnlyCount.toLocaleString()}</strong></span>}
+        {capacityVisible && <span>{t(locale, '읽기 전용', 'Read-only')} <strong className={readOnlyCount ? 'value-danger' : ''}>{readOnlyLabel}</strong></span>}
         {ioVisible && <span>{t(locale, '원본 표본', 'Raw samples')} <strong>{data.telemetrySummary.sampleCount.toLocaleString()}</strong></span>}
       </div>}
       {!capacityVisible && !ioVisible ? <SelectionEmpty locale={locale} /> : <div className={`cockpit-split-chart${capacityVisible !== ioVisible ? ' cockpit-split-chart-single' : ''}`}>
@@ -575,16 +601,16 @@ export function StorageWidget({ data, range, locale, onOpen }: VisualProps) {
           )}
         </div>}
         {ioVisible && <div className="cockpit-chart">
-          {!series.length ? <ChartEmpty locale={locale} /> : (
+          {!measured ? <ChartEmpty locale={locale} hasSamples={series.length > 0} /> : (
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={series} margin={{ top: 6, right: 8, left: 4, bottom: 0 }}>
                 <CartesianGrid stroke={CHART_COLORS.grid} strokeDasharray="3 5" vertical={false} />
-                <XAxis dataKey="label" stroke={CHART_COLORS.axis} minTickGap={34} tickLine={false} axisLine={false} />
+                <XAxis {...timeAxis} />
                 <YAxis stroke={CHART_COLORS.axis} tickFormatter={(value) => formatBytes(Number(value), 0).replace(' ', '')} tickLine={false} axisLine={false} width={56} />
-                <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(value: any, name: any) => [formatRate(Number(value)), name]} />
+                <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={timeLabel} formatter={(value: any, name: any) => [formatRate(Number(value)), name]} />
                 <Legend />
-                {readVisible && <Bar dataKey="diskReadBytesPerSecond" name={t(locale, '읽기', 'Read')} stackId="io" fill={CHART_COLORS.green} />}
-                {writeVisible && <Bar dataKey="diskWriteBytesPerSecond" name={t(locale, '쓰기', 'Write')} stackId="io" fill={CHART_COLORS.orange} />}
+                {readVisible && <Bar dataKey="diskReadBytesPerSecond" name={t(locale, '읽기', 'Read')} stackId="io" isAnimationActive={false} maxBarSize={14} fill={CHART_COLORS.green} />}
+                {writeVisible && <Bar dataKey="diskWriteBytesPerSecond" name={t(locale, '쓰기', 'Write')} stackId="io" isAnimationActive={false} maxBarSize={14} fill={CHART_COLORS.orange} />}
               </BarChart>
             </ResponsiveContainer>
           )}
@@ -640,7 +666,7 @@ export function PowerWidget({ data, range, locale, onOpen }: VisualProps) {
   const minimumVisible = detailVisible('minimum');
   const averageVisible = detailVisible('average');
   const trendVisible = detailVisible('trend');
-  const series = useMemo(() => chartSeries(data, range, locale), [data, range, locale]);
+  const { series, timeAxis, timeLabel, dotsFor } = useTelemetryChart(data, range, locale);
   const summary = data.powerSummary;
   const currentFlags = data.latest?.throttledFlags;
   const activeThrottle = typeof currentFlags === 'number' && (currentFlags & 0xf) !== 0;
@@ -657,15 +683,15 @@ export function PowerWidget({ data, range, locale, onOpen }: VisualProps) {
         {averageVisible && <span>{t(locale, '평균', 'Average')} <strong>{voltage(summary.averageSupplyVoltageVolts)}</strong></span>}
       </div>}
       {!currentVisible && !minimumVisible && !averageVisible && !trendVisible ? <SelectionEmpty locale={locale} /> : trendVisible && <div className="cockpit-chart">
-        {!series.some((point) => typeof point.supplyVoltageVolts === 'number') ? <ChartEmpty locale={locale} /> : (
+        {!series.some((point) => typeof point.supplyVoltageVolts === 'number') ? <ChartEmpty locale={locale} hasSamples={series.length > 0} /> : (
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={series} margin={{ top: 12, right: 12, left: 0, bottom: 0 }}>
               <CartesianGrid stroke={CHART_COLORS.grid} strokeDasharray="3 5" vertical={false} />
-              <XAxis dataKey="label" stroke={CHART_COLORS.axis} minTickGap={34} tickLine={false} axisLine={false} />
+              <XAxis {...timeAxis} />
               <YAxis domain={['dataMin - 0.05', 'dataMax + 0.05']} stroke={CHART_COLORS.axis} tickFormatter={(value) => `${Number(value).toFixed(2)}V`} tickLine={false} axisLine={false} width={55} />
-              <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(value: any) => voltage(Number(value))} />
+              <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={timeLabel} formatter={(value: any) => voltage(Number(value))} />
               <ReferenceLine y={4.75} stroke={CHART_COLORS.orange} strokeDasharray="4 4" label={{ value: '4.75V', fill: CHART_COLORS.orange, fontSize: 10 }} />
-              <Line type="monotone" dataKey="supplyVoltageVolts" name={t(locale, '공급 전압', 'Supply voltage')} stroke={CHART_COLORS.cyan} strokeWidth={2.2} dot={false} />
+              <Line type="linear" isAnimationActive={false} dataKey="supplyVoltageVolts" name={t(locale, '공급 전압', 'Supply voltage')} stroke={CHART_COLORS.cyan} strokeWidth={2.2} dot={dotsFor('supplyVoltageVolts')} />
             </LineChart>
           </ResponsiveContainer>
         )}

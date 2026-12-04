@@ -1,4 +1,4 @@
-import type { MouseEvent } from 'react';
+import { useState, type MouseEvent } from 'react';
 import { monitorPathForPage } from '../dashboard-model';
 import {
   localizedFindingText,
@@ -98,8 +98,10 @@ function FindingLink({ finding, locale, range, onNavigate, compact = false }: {
 export function OperationalHealthOverview({ findings, locale, range, onNavigate, serviceStatus }: OperationalHealthOverviewProps) {
   const dangerCount = findings.filter((finding) => finding.level === 'danger').length;
   const cautionCount = findings.length - dangerCount;
-  const primary = findings.slice(0, OVERVIEW_FINDING_LIMIT);
-  const remainingCount = Math.max(0, findings.length - primary.length);
+  const [filter, setFilter] = useState<OperationalFindingLevel | 'all'>('all');
+  const visible = filter === 'all' ? findings : findings.filter((entry) => entry.level === filter);
+  const primary = visible.slice(0, OVERVIEW_FINDING_LIMIT);
+  const remaining = visible.slice(OVERVIEW_FINDING_LIMIT);
   const href = `${monitorPathForPage('reliability')}?range=${encodeURIComponent(range)}`;
   const tone = dangerCount ? 'danger' : cautionCount ? 'caution' : 'nominal';
 
@@ -113,25 +115,34 @@ export function OperationalHealthOverview({ findings, locale, range, onNavigate,
       <header className="health-overview-header">
         <span className="health-overview-icon"><Icon name={findings.length ? 'alert' : 'check'} size={19} /></span>
         <div className="health-overview-copy">
-          <span>{t(locale, '분리 관제 패널', 'DETACHED ALERT PANEL')}</span>
           <h2 id="operational-health-overview-title">
             {findings.length
               ? t(locale, '위험·주의 알림', 'Risk and caution alerts')
               : t(locale, '현재 활성 경고 없음', 'No active alerts')}
           </h2>
-          <p>{t(locale, '기본 계기와 분리해 지금 확인할 운영 항목만 모았습니다.', 'Actionable operating findings are kept separate from the primary instruments.')}</p>
         </div>
       </header>
-      <div className="health-overview-counts" aria-label={t(locale, `위험 ${dangerCount}개, 주의 ${cautionCount}개`, `${dangerCount} danger and ${cautionCount} caution findings`)}>
-        <span><b className="count-danger">{dangerCount}</b>{t(locale, '위험', 'Danger')}</span>
-        <span><b className="count-caution">{cautionCount}</b>{t(locale, '주의', 'Caution')}</span>
+      <div className="health-overview-counts" role="group" aria-label={t(locale, '심각도별 알림 보기', 'Filter findings by severity')}>
+        {(['all', 'danger', 'caution'] as const).map((level) => (
+          <button key={level} type="button" aria-pressed={filter === level} onClick={() => setFilter(level)}>
+            <b className={`count-${level}`}>{level === 'all' ? findings.length : level === 'danger' ? dangerCount : cautionCount}</b>
+            {level === 'all' ? t(locale, '전체', 'All') : levelLabel(level, locale)}
+          </button>
+        ))}
       </div>
+
+      {primary.length === 0 && filter !== 'all' && <p className="health-filter-empty" role="status">
+        {t(locale, `${levelLabel(filter, locale)} 단계의 알림이 없습니다.`, `No ${levelLabel(filter, locale).toLowerCase()} findings.`)}
+      </p>}
 
       {primary.length > 0 && (
         <div className="health-overview-findings" aria-label={t(locale, '우선 확인 항목', 'Priority findings')}>
           <span>{t(locale, '우선 확인', 'REVIEW FIRST')}</span>
           {primary.map((finding) => <FindingLink key={finding.id} finding={finding} locale={locale} range={range} onNavigate={onNavigate} compact />)}
-          {remainingCount > 0 && <small>{t(locale, `그 외 ${remainingCount}개 항목은 전체 진단에서 확인할 수 있습니다.`, `${remainingCount} more ${remainingCount === 1 ? 'item is' : 'items are'} available in the full assessment.`)}</small>}
+          {remaining.length > 0 && <details key={filter} className="health-overview-remaining">
+            <summary>{t(locale, `나머지 ${remaining.length}개 보기`, `Show ${remaining.length} more`)}</summary>
+            {remaining.map((finding) => <FindingLink key={finding.id} finding={finding} locale={locale} range={range} onNavigate={onNavigate} compact />)}
+          </details>}
         </div>
       )}
 

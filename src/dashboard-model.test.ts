@@ -6,6 +6,9 @@ import {
   monitorPathForPage,
   monitorRangeFromSearch,
   monitorSnapshotIsStale,
+  overviewViewFromSearch,
+  overviewViewHref,
+  snapshotExpiresAt,
   operationalLogs,
   operationalAssessmentPresentation,
   relatedLogs,
@@ -78,6 +81,26 @@ describe('monitor navigation', () => {
     expect(monitorSnapshotIsStale(false, 1_000, 301_001)).toBe(true);
     expect(monitorSnapshotIsStale(true, 300_000, 300_000)).toBe(true);
     expect(monitorSnapshotIsStale(false, Number.NaN, 300_000)).toBe(true);
+  });
+
+  it('round-trips the overview view and range for links, reload and browser history', () => {
+    for (const view of ['summary', 'instruments', 'samples'] as const) {
+      for (const range of ['1h', '24h', '7d', '30d'] as const) {
+        const url = new URL(overviewViewHref(view, range), 'https://monitor.test');
+        expect(overviewViewFromSearch(url.search)).toBe(view);
+        expect(monitorRangeFromSearch(url.search)).toBe(range);
+      }
+    }
+    expect(overviewViewFromSearch('?view=invalid')).toBe('summary');
+  });
+
+  it('expires from server sample age and the configured limit, independent of client clock offset', () => {
+    const observedAt = '2026-12-02T23:59:20.000Z';
+    const snapshot = { latestObservedAt: observedAt, generatedAt: '2026-12-03T00:00:00.000Z', staleAfterMs: 60_000 };
+    expect(snapshotExpiresAt(snapshot, 100_000)).toBe(120_000);
+    expect(snapshotExpiresAt({ ...snapshot, staleAfterMs: undefined }, 100_000)).toBe(360_000);
+    expect(snapshotExpiresAt({ ...snapshot, latestObservedAt: null }, 100_000)).toBe(0);
+    expect(snapshotExpiresAt({ ...snapshot, latestObservedAt: '2026-12-03T00:00:05.000Z' }, 100_000)).toBe(160_000);
   });
 
   it('uses explicit saved locales and defaults new viewers to Korean', () => {

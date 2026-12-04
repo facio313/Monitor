@@ -744,6 +744,10 @@ export function telemetryIsReady(
 function parseJsonLines(root: string, path: string, maximumBytes: number): JsonRecord[] {
   const content = readBounded(root, path, maximumBytes);
   if (content === null) return [];
+  return parseJsonLineContent(content);
+}
+
+function parseJsonLineContent(content: string): JsonRecord[] {
   const records: JsonRecord[] = [];
   const allLines = content.split('\n');
   const lines = allLines.length > MAX_JSONL_LINES
@@ -2507,20 +2511,37 @@ function telemetryPeak(values: number[]): number | null {
   return maximum;
 }
 
-function integrateTelemetryRate(samples: TelemetrySample[], field: keyof TelemetrySample): number {
-  let total = 0;
-  for (let index = 1; index < samples.length; index += 1) {
-    const previous = samples[index - 1]!;
+const TRANSFER_RATES = [
+  ['networkReceivedBytes', 'networkRxBytesPerSecond'],
+  ['networkTransmittedBytes', 'networkTxBytesPerSecond'],
+  ['diskReadBytes', 'diskReadBytesPerSecond'],
+  ['diskWrittenBytes', 'diskWriteBytesPerSecond'],
+] as const;
+
+function summarizeIntervals(samples: TelemetrySample[]) {
+  const totals = { networkReceivedBytes: 0, networkTransmittedBytes: 0, diskReadBytes: 0, diskWrittenBytes: 0 };
+  const rateIntervals = { ...totals };
+  let longestInterval: DashboardResponse['telemetrySummary']['longestInterval'] = null;
+  let previousMs = samples.length ? Date.parse(samples[0]!.timestamp) : 0;
+  for (let index = 1; index < samples.length; index++) {
     const current = samples[index]!;
-    const rate = current[field];
-    if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0) continue;
-    const before = new Date(previous.timestamp).getTime();
-    const after = new Date(current.timestamp).getTime();
-    if (!Number.isFinite(before) || !Number.isFinite(after) || after <= before) continue;
-    const contribution = rate * Math.min((after - before) / 1_000, 300);
-    total = Math.min(Number.MAX_SAFE_INTEGER, total + contribution);
+    const currentMs = Date.parse(current.timestamp);
+    const durationMs = currentMs - previousMs;
+    previousMs = currentMs;
+    if (!(durationMs > 0)) continue;
+    if (!longestInterval || durationMs > longestInterval.durationMs) {
+      longestInterval = { from: samples[index - 1]!.timestamp, to: current.timestamp, durationMs };
+    }
+    // Cap transfer estimates across gaps, but preserve the actual observation interval.
+    const seconds = Math.min(durationMs / 1_000, 300);
+    for (const [totalKey, rateKey] of TRANSFER_RATES) {
+      const rate = current[rateKey];
+      if (rate === null || !Number.isFinite(rate) || rate < 0) continue;
+      rateIntervals[totalKey]++;
+      totals[totalKey] = Math.min(Number.MAX_SAFE_INTEGER, totals[totalKey] + rate * seconds);
+    }
   }
-  return total;
+  return { ...totals, rateIntervals, longestInterval };
 }
 
 function summarizeTelemetry(samples: TelemetrySample[]): DashboardResponse['telemetrySummary'] {
@@ -2530,6 +2551,7 @@ function summarizeTelemetry(samples: TelemetrySample[]): DashboardResponse['tele
   const load1 = telemetryValues(samples, 'load1');
   return {
     sampleCount: samples.length,
+    validSamples: { cpuPercent: cpu.length, memoryPercent: memory.length, temperatureC: temperature.length, load1: load1.length },
     cpuAveragePercent: telemetryAverage(cpu),
     cpuPeakPercent: telemetryPeak(cpu),
     memoryAveragePercent: telemetryAverage(memory),
@@ -2538,10 +2560,7 @@ function summarizeTelemetry(samples: TelemetrySample[]): DashboardResponse['tele
     temperaturePeakC: telemetryPeak(temperature),
     load1Average: telemetryAverage(load1),
     load1Peak: telemetryPeak(load1),
-    networkReceivedBytes: integrateTelemetryRate(samples, 'networkRxBytesPerSecond'),
-    networkTransmittedBytes: integrateTelemetryRate(samples, 'networkTxBytesPerSecond'),
-    diskReadBytes: integrateTelemetryRate(samples, 'diskReadBytesPerSecond'),
-    diskWrittenBytes: integrateTelemetryRate(samples, 'diskWriteBytesPerSecond'),
+    ...summarizeIntervals(samples),
   };
 }
 
@@ -3848,6 +3867,56 @@ function normalizeLinuxDiagnostics(
   };
 }
 
+function currentTelemetry(current: JsonRecord | null, untilMs: number): TelemetrySample | null {
+  const candidate = normalizeSample(recordAt(current ?? undefined, 'latest') ?? current);
+  return candidate && Date.parse(candidate.timestamp) <= untilMs ? candidate : null;
+}
+
+function windowSamples(history: JsonRecord[], currentSample: TelemetrySample | null, fromMs: number, toMs: number) {
+  const samples = history
+    .map(normalizeSample)
+    .filter((sample): sample is TelemetrySample => sample !== null)
+    .filter((sample) => {
+      const time = new Date(sample.timestamp).getTime();
+      return time >= fromMs && time <= toMs;
+    });
+  if (currentSample && Date.parse(currentSample.timestamp) >= fromMs) {
+    const matchingHistoryIndex = samples.findIndex((sample) => sample.timestamp === currentSample.timestamp);
+    if (matchingHistoryIndex === -1) {
+      samples.push(currentSample);
+    } else {
+      samples[matchingHistoryIndex] = mergeSamples(samples[matchingHistoryIndex]!, currentSample);
+    }
+  }
+  return samples;
+}
+
+/** The caller supplies validated bounds within a single UTC day. */
+export function readResourceObservationDay(dataDirectory: string, fromMs: number, toMs: number) {
+  const root = resolve(dataDirectory);
+  const day = new Date(fromMs).toISOString().slice(0, 10);
+  const history = readStrictBounded(root, join(root, 'history', `${day}.jsonl`), MAX_HISTORY_FILE_BYTES);
+  if (history.status === 'collection_error') return null;
+  const current = parseObjectFile(root, join(root, 'current.json'), MAX_CURRENT_BYTES);
+  const samples = windowSamples(
+    history.content === null ? [] : parseJsonLineContent(history.content),
+    currentTelemetry(current, toMs), fromMs, toMs,
+  );
+  return samples
+    .sort((left, right) => right.timestamp.localeCompare(left.timestamp))
+    .map(sample => ({
+      timestamp: sample.timestamp,
+      cpuPercent: sample.cpuPercent,
+      memoryPercent: sample.memoryPercent,
+      temperatureC: sample.temperatureC,
+      load1: sample.load1,
+      networkRxBytesPerSecond: sample.networkRxBytesPerSecond,
+      networkTxBytesPerSecond: sample.networkTxBytesPerSecond,
+      diskReadBytesPerSecond: sample.diskReadBytesPerSecond,
+      diskWriteBytesPerSecond: sample.diskWriteBytesPerSecond,
+    }));
+}
+
 export function readDashboard(
   dataDirectory: string,
   range: DashboardRange,
@@ -3858,34 +3927,11 @@ export function readDashboard(
   const cutoff = nowMs - rangeDuration[range];
   const current = parseObjectFile(root, join(root, 'current.json'), MAX_CURRENT_BYTES);
   const history = dateNames(cutoff, nowMs).flatMap((date) => parseJsonLines(
-    root,
-    join(root, 'history', `${date}.jsonl`),
-    MAX_HISTORY_FILE_BYTES,
+    root, join(root, 'history', `${date}.jsonl`), MAX_HISTORY_FILE_BYTES,
   ));
-  const samples = history
-    .map(normalizeSample)
-    .filter((sample): sample is TelemetrySample => sample !== null)
-    .filter((sample) => {
-      const time = new Date(sample.timestamp).getTime();
-      return time >= cutoff && time <= nowMs + 60_000;
-    });
-  const currentPayload = recordAt(current ?? undefined, 'latest') ?? current;
-  const currentSampleCandidate = normalizeSample(currentPayload);
-  const currentSample = currentSampleCandidate
-    && new Date(currentSampleCandidate.timestamp).getTime() <= nowMs + 60_000
-    ? currentSampleCandidate
-    : null;
-  if (
-    currentSample
-    && new Date(currentSample.timestamp).getTime() >= cutoff
-  ) {
-    const matchingHistoryIndex = samples.findIndex((sample) => sample.timestamp === currentSample.timestamp);
-    if (matchingHistoryIndex === -1) {
-      samples.push(currentSample);
-    } else {
-      samples[matchingHistoryIndex] = mergeSamples(samples[matchingHistoryIndex]!, currentSample);
-    }
-  }
+  const untilMs = nowMs + 60_000;
+  const currentSample = currentTelemetry(current, untilMs);
+  const samples = windowSamples(history, currentSample, cutoff, untilMs);
   samples.sort((left, right) => left.timestamp.localeCompare(right.timestamp));
 
   const observedLatest = currentSample ?? samples.at(-1) ?? null;
@@ -3905,6 +3951,7 @@ export function readDashboard(
   return {
     generatedAt: new Date(nowMs).toISOString(),
     range,
+    staleAfterMs,
     stale: !Number.isFinite(latestTime) || nowMs - latestTime > staleAfterMs,
     latestObservedAt: observedLatest?.timestamp ?? null,
     agent: normalizeAgent(current, nowMs, staleAfterMs),
@@ -3916,6 +3963,7 @@ export function readDashboard(
     series: downsampleTelemetry(samples, MAX_SERIES_POINTS),
     telemetrySummary: summarizeTelemetry(samples),
     powerSummary: summarizePower(samples),
+    disksObservedAt: currentSample?.timestamp ?? null,
     disks: normalizeDisks(current),
     containerCollection: containerTelemetry.containerCollection,
     containers: containerTelemetry.containers,

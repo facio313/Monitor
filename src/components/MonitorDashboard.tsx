@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { SessionInfo } from '../api';
 import { agentHeartbeatLabel, containerCollectionLabel } from '../collection-status';
-import { chooseInitialLocale, localized, MONITOR_STALE_AFTER_MS, monitorPathForPage, monitorRangeFromSearch, monitorSnapshotIsStale, operationalAssessmentPresentation } from '../dashboard-model';
+import { chooseInitialLocale, localized, monitorPathForPage, monitorRangeFromSearch, operationalAssessmentPresentation, overviewViewFromSearch, overviewViewHref, type OverviewView } from '../dashboard-model';
 import { useDashboard } from '../hooks/useDashboard';
-import { operationalCollectionLimitations, operationalFindings, operationalServiceStates } from '../operational-health';
+import { useSnapshotAge } from '../hooks/useSnapshotAge';
+import { OverviewNavigation, OverviewReadings } from './OverviewSummary';
+import { ResourceWatch } from './ResourceWatch';
+import { ResourceWindowEvidence } from './ResourceWindowEvidence';
+import { localizedFindingText, operationalCollectionLimitations, operationalFindingAnchor, operationalFindingHref, operationalFindings, operationalServiceStates } from '../operational-health';
 import { deriveSystemEmotion } from '../system-emotion';
 import type { DashboardPayload, MonitorDetailPage, MonitorLocale, MonitorPage, TimeRange } from '../types';
 import { formatDateTime, safeText } from '../utils';
@@ -25,6 +29,7 @@ import {
   VitalSignsWidget,
 } from './CockpitVisuals';
 import { Icon, type IconName } from './Icon';
+import { RefreshCadenceSelect, refreshCadenceLabel } from './RefreshCadenceSelect';
 import { GenericLogExplorer } from './GenericLogExplorer';
 import { InfrastructureLedger } from './InfrastructureLedger';
 import { InfrastructureObservability } from './InfrastructureObservability';
@@ -39,6 +44,8 @@ import { SystemEmotionEngine } from './SystemEmotionEngine';
 import { SystemUpdateControls } from './SystemUpdateControls';
 import { NotificationStatusPanel } from './NotificationStatusPanel';
 import { SshAccessHistory } from './SshAccessHistory';
+
+import '../monitor-dashboard.css';
 
 const LOCALE_STORAGE_KEY = 'monitor.locale.v2';
 const RANGES: Array<{ value: TimeRange; ko: string; en: string }> = [
@@ -276,24 +283,14 @@ export function MonitorDashboard({
   const [loggingOut, setLoggingOut] = useState(false);
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+  const [view, setView] = useState(() => overviewViewFromSearch(window.location.search));
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const { data, error, initialLoading, refreshing, lastUpdated, refresh } = useDashboard(range, onUnauthorized);
-  const lastSuccessfulAt = lastUpdated?.getTime() ?? (data ? new Date(data.generatedAt).getTime() : Number.NaN);
-  const effectiveStale = data ? monitorSnapshotIsStale(data.stale, lastSuccessfulAt, clockNowMs) : false;
-  const assessedData = useMemo(() => {
-    if (!data || data.stale === effectiveStale) return data;
-    const assessmentAt = Number.isFinite(lastSuccessfulAt)
-      ? new Date(lastSuccessfulAt + MONITOR_STALE_AFTER_MS + 1).toISOString()
-      : data.generatedAt;
-    return { ...data, stale: effectiveStale, generatedAt: assessmentAt };
-  }, [data, effectiveStale, lastSuccessfulAt]);
-  const observabilityData = useMemo(() => {
-    if (!data || data.stale === effectiveStale) return data;
-    return { ...data, stale: effectiveStale };
-  }, [data, effectiveStale]);
-  const findings = useMemo(() => assessedData ? operationalFindings(assessedData) : [], [assessedData]);
-  const collectionLimitations = assessedData ? operationalCollectionLimitations(assessedData) : [];
+  const focusedNavigation = useRef<number | null>(null);
+  const { data: snapshot, error, initialLoading, refreshing, lastUpdated, refresh, cadence, setCadence } = useDashboard(range, onUnauthorized);
+  const data = useSnapshotAge(snapshot, lastUpdated);
+  const effectiveStale = data?.stale ?? false;
+  const findings = useMemo(() => data ? operationalFindings(data) : [], [data]);
+  const collectionLimitations = data ? operationalCollectionLimitations(data) : [];
   const counts = {
     danger: findings.filter((finding) => finding.level === 'danger').length,
     caution: findings.filter((finding) => finding.level === 'caution').length,
@@ -301,21 +298,29 @@ export function MonitorDashboard({
   const serviceStates = data ? operationalServiceStates(data) : [];
   const serviceDangerCount = serviceStates.filter((state) => state === 'danger').length;
   const serviceCautionCount = serviceStates.filter((state) => state === 'caution').length;
-  const overall = !data
-    ? 'caution'
+  const overall = !data?.latestObservedAt
+    ? 'unknown'
     : counts.danger
       ? 'danger'
     : counts.caution
       ? 'caution'
       : 'nominal';
+  const stateLabel = overall === 'unknown'
+    ? error ? t(locale, '상태 확인 불가', 'Status unavailable')
+      : data ? t(locale, '유효 표본 없음', 'No host sample') : t(locale, '관측 대기', 'Awaiting data')
+    : overall === 'danger' ? t(locale, '확인 필요', 'Needs attention')
+      : overall === 'caution' ? t(locale, '주의 관찰', 'Caution') : t(locale, '정상 운용', 'Nominal');
   const emotionModel = useMemo(() => deriveSystemEmotion({
-    data: assessedData ?? null,
+    data,
     stale: effectiveStale,
     dangerCount: counts.danger,
     cautionCount: counts.caution,
     primaryFinding: findings[0] ?? null,
-  }), [assessedData, counts.caution, counts.danger, effectiveStale, findings]);
+  }), [data, counts.caution, counts.danger, effectiveStale, findings]);
   const selectedRange = RANGES.find((item) => item.value === range)!;
+  const primaryFinding = findings[0];
+  const navigationItems = NAVIGATION.filter((item) =>
+    item.page !== 'infrastructure' || !ssoEnabled || viewer?.permissions.includes('infrastructure-ledger:read'));
   const serviceCollectionNotCurrent = Boolean(data && data.containerCollection.status !== 'fresh');
   const storageSubject = viewer?.user ?? 'local';
   const centralAccount = viewer?.role === 'chief-admin'
@@ -323,9 +328,9 @@ export function MonitorDashboard({
     : { href: '/sso/user/', ko: '내 정보', en: 'My account' };
   const heading = normalizedPage === 'overview'
     ? {
-      eyebrow: t(locale, '통합 시스템 관제', 'INTEGRATED SYSTEMS CONTROL'),
+      eyebrow: data?.host.hostname || t(locale, '호스트 모니터', 'Host monitor'),
       title: t(locale, '운영 관제 개요', 'Operations overview'),
-      description: t(locale, '정상은 조용하게, 대응이 필요한 변화는 분명하게 표시합니다.', 'Nominal systems stay quiet; actionable changes stand out.'),
+      description: [data?.host.os, data?.host.architecture, data?.host.logicalCpuCount ? t(locale, `논리 CPU ${data.host.logicalCpuCount}개`, `${data.host.logicalCpuCount} logical CPUs`) : null].filter(Boolean).join(' · '),
     }
     : pageTitle(normalizedPage, locale);
 
@@ -337,22 +342,16 @@ export function MonitorDashboard({
   }, [heading.title, locale, normalizedPage]);
 
   useEffect(() => {
-    const updateClock = () => setClockNowMs(Date.now());
-    const interval = window.setInterval(updateClock, 60_000);
-    document.addEventListener('visibilitychange', updateClock);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', updateClock);
-    };
-  }, []);
-
-  useEffect(() => {
     setRange(monitorRangeFromSearch(window.location.search));
+    setView(overviewViewFromSearch(window.location.search));
   }, [navigationVersion]);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
       if (!data || data.range !== monitorRangeFromSearch(window.location.search)) return;
+      if (focusedNavigation.current === navigationVersion) return;
+      const initialVisit = focusedNavigation.current === null;
+      focusedNavigation.current = navigationVersion;
       let target: HTMLElement | null = null;
       if (window.location.hash.length > 1) {
         try {
@@ -369,7 +368,7 @@ export function MonitorDashboard({
       if (window.location.hash) {
         window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
       }
-      titleRef.current?.scrollIntoView({ block: 'start' });
+      if (!initialVisit) titleRef.current?.scrollIntoView({ block: 'start' });
       titleRef.current?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(frame);
@@ -386,14 +385,22 @@ export function MonitorDashboard({
 
   const handleRangeChange = useCallback((nextRange: TimeRange) => {
     setRange(nextRange);
-    const target = `${window.location.pathname}?range=${encodeURIComponent(nextRange)}`;
+    const url = new URL(window.location.href);
+    url.searchParams.set('range', nextRange);
+    const target = `${url.pathname}${url.search}${url.hash}`;
     window.history.replaceState(null, '', target);
   }, []);
 
+  function changeView(next: OverviewView) {
+    if (view === next) return;
+    window.history.pushState(null, '', overviewViewHref(next, range));
+    setView(next);
+  }
+
   const overviewItems = useMemo<AdaptiveGridItem[]>(() => {
-    if (!data) return [];
+    if (!data || normalizedPage !== 'overview' || view !== 'instruments') return [];
     return createOverviewDashboardItems(data, locale, range, (next, anchor) => navigate(next, anchor));
-  }, [data, locale, navigate, range]);
+  }, [data, locale, navigate, normalizedPage, range, view]);
 
   return (
     <div className="control-room" data-locale={locale}>
@@ -406,7 +413,7 @@ export function MonitorDashboard({
           <BonifacioReturnLink />
         </div>
         <div className="control-top-actions">
-          <a className="control-account-link" href={centralAccount.href}>{locale === 'ko' ? centralAccount.ko : centralAccount.en}</a>
+          {ssoEnabled && <a className="control-account-link" href={centralAccount.href}>{locale === 'ko' ? centralAccount.ko : centralAccount.en}</a>}
           <div className="locale-switch" role="group" aria-label={t(locale, '언어 선택', 'Language selection')}>
             <button type="button" aria-pressed={locale === 'ko'} onClick={() => setLocale('ko')}>한국어</button>
             <button type="button" aria-pressed={locale === 'en'} onClick={() => setLocale('en')}>EN</button>
@@ -419,10 +426,18 @@ export function MonitorDashboard({
 
       <div className="control-layout" inert={passwordDialogOpen || helpOpen || undefined}>
         <aside className="control-rail" aria-label={t(locale, 'Monitor 계통 탐색', 'Monitor systems navigation')}>
-          <div className="rail-mode"><span className={`mode-light mode-${overall}`} /> <div><strong>{overall === 'danger' ? t(locale, '확인 필요', 'CHECK SYSTEMS') : overall === 'caution' ? t(locale, '주의 관찰', 'CAUTION') : t(locale, '정상 운용', 'ALL NOMINAL')}</strong><small>{viewer?.role === 'chief-admin' ? t(locale, '최고 관리자 관제', 'Chief operator view') : t(locale, '읽기 전용 관제', 'Read-only control')}</small></div></div>
+          <div className="rail-mode"><span className={`mode-light mode-${overall}`} /> <div><strong>{stateLabel}</strong><small>{viewer?.role === 'chief-admin' ? t(locale, '최고 관리자 관제', 'Chief operator view') : t(locale, '읽기 전용 관제', 'Read-only control')}</small></div></div>
+          <label className="mobile-system-picker">
+            <span>{t(locale, '관제 화면', 'Section')}</span>
+            <select value={normalizedPage} onChange={(event) => {
+              const target = navigationItems.find((item) => item.page === event.target.value);
+              if (target) navigate(target.page);
+            }}>
+              {navigationItems.map((item) => <option key={item.page} value={item.page}>{item[locale]}</option>)}
+            </select>
+          </label>
           <nav>
-            {NAVIGATION.map((item) => {
-              if (item.page === 'infrastructure' && ssoEnabled && !viewer?.permissions.includes('infrastructure-ledger:read')) return null;
+            {navigationItems.map((item) => {
               const active = normalizedPage === item.page;
               return <a key={item.page} href={`${monitorPathForPage(item.page)}?range=${encodeURIComponent(range)}`} className={active ? 'active' : ''} aria-label={locale === 'ko' ? item.ko : item.en} aria-current={active ? 'page' : undefined} onClick={(event) => { if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); navigate(item.page); }}><Icon name={item.icon} size={18} /><span><strong>{locale === 'ko' ? item.ko : item.en}</strong><small>{locale === 'ko' ? item.koHint : item.enHint}</small></span></a>;
             })}
@@ -435,19 +450,27 @@ export function MonitorDashboard({
             <div>
               <span className="control-eyebrow">{heading.eyebrow}</span>
               <h1 id="control-title" ref={titleRef} tabIndex={-1}>{heading.title}</h1>
-              <p>{heading.description}</p>
+              {heading.description && <p>{heading.description}</p>}
             </div>
             <div className="control-actions">
               {normalizedPage !== 'infrastructure' && normalizedPage !== 'logs' && <><label className="range-selector"><span>{t(locale, '분석 기간', 'TIME RANGE')}</span><select value={range} onChange={(event) => handleRangeChange(event.target.value as TimeRange)}>{RANGES.map((item) => <option key={item.value} value={item.value}>{locale === 'ko' ? item.ko : item.en}</option>)}</select></label>
+              <RefreshCadenceSelect locale={locale} value={cadence} onChange={setCadence} />
               <button className="refresh-control" type="button" onClick={() => void refresh()} disabled={refreshing}><Icon name="refresh" size={18} className={refreshing ? 'spin' : ''} /><span>{refreshing ? t(locale, '갱신 중', 'Refreshing') : t(locale, '지금 갱신', 'Refresh now')}</span></button></>}
             </div>
           </section>
 
           <section className={`system-strip strip-${overall}`} aria-label={t(locale, '항상 표시되는 기본 운영 상태', 'Persistent primary operating status')}>
-            <div className="system-state"><span>{overall === 'danger' ? '▲' : overall === 'caution' ? '●' : '✓'}</span><div><small>{t(locale, '전체 상태', 'OVERALL')}</small><strong>{overall === 'danger' ? t(locale, '확인 필요', 'CHECK SYSTEMS') : overall === 'caution' ? t(locale, '주의 관찰', 'CAUTION') : t(locale, '정상 운용', 'ALL NOMINAL')}</strong></div></div>
+            <div className="system-state"><span>{overall === 'danger' ? '▲' : overall === 'caution' ? '●' : overall === 'nominal' ? '✓' : '—'}</span><div><small>{t(locale, '전체 상태', 'OVERALL')}</small><strong>{stateLabel}</strong>
+              {primaryFinding && <a className="primary-finding-link" href={operationalFindingHref(primaryFinding, range)}
+                onClick={(event) => {
+                  if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  navigate(primaryFinding.page, operationalFindingAnchor(primaryFinding.id));
+                }}>{localizedFindingText(primaryFinding.title, locale)}<Icon name="chevron" size={12} /></a>}
+            </div></div>
             <div><small>{t(locale, '수집 상태', 'COLLECTOR')}</small><strong>{data ? agentHeartbeatLabel(data.agent.status, locale, effectiveStale) : t(locale, '대기 중', 'WAITING')}</strong><span>{data?.latestObservedAt ? formatDateTime(data.latestObservedAt, locale) : '—'}</span></div>
-            <div><small>{t(locale, '현재 분석 범위', 'ACTIVE RANGE')}</small><strong>{locale === 'ko' ? selectedRange.ko : selectedRange.en}</strong><span>{data ? t(locale, `차트 ${data.series.length} · 원본 ${data.telemetrySummary.sampleCount}`, `${data.series.length} chart · ${data.telemetrySummary.sampleCount} raw`) : '—'}</span></div>
-            <div><small>{t(locale, '화면 갱신', 'DISPLAY UPDATE')}</small><strong>{lastUpdated ? formatDateTime(lastUpdated.toISOString(), locale) : '—'}</strong><span>{t(locale, '60초마다 자동 갱신', 'automatic every 60s')}</span></div>
+            <div><small>{t(locale, '현재 분석 범위', 'ACTIVE RANGE')}</small><strong>{locale === 'ko' ? selectedRange.ko : selectedRange.en}</strong><span>{data ? t(locale, `차트 ${data.series.length.toLocaleString(locale)} · 원본 ${data.telemetrySummary.sampleCount.toLocaleString(locale)}`, `${data.series.length.toLocaleString(locale)} chart · ${data.telemetrySummary.sampleCount.toLocaleString(locale)} raw`) : '—'}</span></div>
+            <div><small>{t(locale, '화면 갱신', 'DISPLAY UPDATE')}</small><strong>{lastUpdated ? formatDateTime(lastUpdated.toISOString(), locale) : '—'}</strong><span>{refreshCadenceLabel(cadence, locale)}</span></div>
           </section>
 
           {collectionLimitations.length > 0 && normalizedPage === 'overview' && (
@@ -462,9 +485,13 @@ export function MonitorDashboard({
 
           {error && normalizedPage !== 'logs' && <div className="control-notice" role="alert"><Icon name="alert" size={19} /><div><strong>{t(locale, '원격 측정 갱신 실패', 'Telemetry refresh failed')}</strong><span>{safeText(error)} {data ? t(locale, '마지막 정상 화면을 유지합니다.', 'The last good snapshot remains visible.') : ''}</span></div><button type="button" onClick={() => void refresh()}>{t(locale, '재시도', 'Retry')}</button></div>}
 
+          {normalizedPage === 'overview' && <>
+            <OverviewNavigation locale={locale} range={range} view={view} onChange={changeView} />
+            {view === 'summary' && data && <ResourceWatch key={storageSubject} data={data} locale={locale} subject={storageSubject} onNavigate={navigate} />}
+          </>}
           {normalizedPage === 'overview'
-            ? <div className={`overview-control-deck${data ? ' overview-control-deck--with-alerts' : ''}`}>
-                {data && assessmentPresentation === 'overview' && (
+            ? <div className={`overview-control-deck overview-view-${view}${data && view !== 'samples' ? ' overview-control-deck--with-alerts' : ''}`}>
+                {data && view !== 'samples' && assessmentPresentation === 'overview' && (
                   <aside className="overview-alert-rail" aria-label={t(locale, '위험·주의 독립 관제 패널', 'Detached risk and caution panel')}>
                     <OperationalHealthOverview
                       findings={findings}
@@ -483,27 +510,32 @@ export function MonitorDashboard({
                   </aside>
                 )}
                 <div className="overview-primary-deck">
-                  <SystemEmotionEngine
-                    locale={locale}
-                    model={emotionModel}
-                    paused={passwordDialogOpen || helpOpen}
-                  />
+                  {view === 'instruments' && <div className="overview-wave">
+                    <SystemEmotionEngine locale={locale} model={emotionModel} paused={passwordDialogOpen || helpOpen} />
+                  </div>}
                   {initialLoading && !data
                     ? <ControlSkeleton locale={locale} />
                     : data
-                      ? <>
-                          <AdaptiveGrid items={overviewItems} storageKey={`monitor.layout.v4.${storageSubject}`} locale={locale} />
-                          <div className="overview-service-table">
-                            <ContainerStatusTable data={data} locale={locale} onOpen={(next) => navigate(next)} grouped />
-                          </div>
-                        </>
+                      ? view === 'samples'
+                        ? <ResourceWindowEvidence data={data} locale={locale} onUnauthorized={onUnauthorized} initiallyOpen />
+                        : view === 'summary'
+                          ? <div className="overview-summary">
+                              <div className="overview-trend"><ResourceWidget data={data} range={range} locale={locale} onOpen={navigate} /></div>
+                              <OverviewReadings data={data} locale={locale} range={range} onOpen={navigate} />
+                            </div>
+                          : <>
+                              <AdaptiveGrid items={overviewItems} storageKey={`monitor.layout.v4.${storageSubject}`} locale={locale} />
+                              <div className="overview-service-table">
+                                <ContainerStatusTable data={data} locale={locale} onOpen={(next) => navigate(next)} grouped />
+                              </div>
+                            </>
                       : <div className="control-empty"><Icon name="server" size={32} /><h2>{t(locale, '수집 데이터가 아직 없습니다', 'Telemetry is not available yet')}</h2><p>{t(locale, '수집기가 첫 스냅샷을 만들면 계기판이 자동으로 나타납니다.', 'The instruments will appear after the collector writes its first snapshot.')}</p><button type="button" onClick={() => void refresh()}>{t(locale, '다시 확인', 'Try again')}</button></div>}
                 </div>
               </div>
             : normalizedPage === 'infrastructure'
               ? <div className="detail-dashboard">
                   <InfrastructureObservability
-                    data={observabilityData}
+                    data={data}
                     locale={locale}
                     ssoEnabled={ssoEnabled}
                     viewer={viewer}
@@ -538,6 +570,7 @@ export function MonitorDashboard({
                     <RelatedEvidencePanel page="maintenance" data={data} range={range} locale={locale} onUnauthorized={onUnauthorized} />
                   </div>
                 : <div className="detail-dashboard">
+                    {normalizedPage === 'resources' && <ResourceWindowEvidence data={data} locale={locale} onUnauthorized={onUnauthorized} />}
                     <DetailPage page={normalizedPage as Exclude<MonitorDetailPage, 'coverage' | 'maintenance' | 'infrastructure' | 'logs'>} data={data} findings={findings} range={range} locale={locale} onOpen={(next, anchor) => navigate(next, anchor)} />
                     <RelatedEvidencePanel page={normalizedPage} data={data} range={range} locale={locale} onUnauthorized={onUnauthorized} />
                   </div>

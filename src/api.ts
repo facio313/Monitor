@@ -4,6 +4,7 @@ import type {
   RemoteAgentInventoryResponse,
   TimeRange,
 } from './types';
+import type { ResourceObservationPage } from './telemetry-sample-types';
 
 const API_ROOT = '/monitor/api';
 
@@ -110,6 +111,14 @@ export function changePassword(currentPassword: string, newPassword: string): Pr
 
 export function getDashboard(range: TimeRange, signal?: AbortSignal): Promise<DashboardPayload> {
   return apiFetch<DashboardPayload>(`/dashboard?range=${encodeURIComponent(range)}`, { signal });
+}
+
+export function getResourceSamples(
+  from: string, to: string, page: number, revision?: string, signal?: AbortSignal,
+): Promise<ResourceObservationPage> {
+  const query = new URLSearchParams({ from, to, page: String(page) });
+  if (revision) query.set('revision', revision);
+  return apiFetch<ResourceObservationPage>(`/telemetry-samples?${query}`, { signal });
 }
 
 export function getInfrastructureLedger(signal?: AbortSignal): Promise<InfrastructureLedgerResponse> {
