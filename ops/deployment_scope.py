@@ -12,6 +12,9 @@ import subprocess
 HOST_NOTIFICATION_FILES = frozenset({
     ".github/workflows/deploy.yml",
     "ops/deployment_scope.py",
+    "ops/alert_delivery.py",
+    "ops/tests/test_alert_delivery.py",
+    "docs/alert-delivery.md",
     "ops/notification_reports.py",
     "ops/tests/test_deployment_scope.py",
     "ops/tests/test_ssh_login_mail_policy.py",

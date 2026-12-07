@@ -111,6 +111,14 @@ outbox, delivery log, test output, or exception text. This is a reference-based
 fail-closed design because the repository has no encryption-key lifecycle or
 KMS integration; it does not claim application-managed encryption at rest.
 
+An SMTP channel delivering directly to a local mailbox can use the literal host
+`127.0.0.1`, an empty `settings.username`, and JSON `null` for `secretRef`.
+The worker verifies TLS in both STARTTLS and implicit mode. For a private
+certificate authority, set `settings.caFile` to the absolute path of its public
+PEM certificate in a directory visible to the worker. A private key is never
+needed. The local mail server controls which recipients it accepts. Remote
+SMTP hosts continue to require a credential reference.
+
 ## HTTPS egress boundary
 
 Webhook, Slack, Discord, and Telegram deliveries permit HTTPS only. On every

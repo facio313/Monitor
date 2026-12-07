@@ -199,6 +199,47 @@ class AlertDeliveryTests(unittest.TestCase):
         self.assertEqual(len(example.channels), 5)
         self.assertTrue(all(not item.enabled for item in example.channels))
 
+    def test_loopback_smtp_verifies_tls_and_delivers_without_credentials(self):
+        local = channel("local-mail", "smtp")
+        local["secretRef"] = None
+        local["settings"].update(host="127.0.0.1", username="", tlsMode="starttls",
+                                 caFile="/etc/monitor/local-mail-ca.pem")
+        client = mock.Mock()
+        client.send_message.return_value = {}
+        with tempfile.TemporaryDirectory() as directory:
+            outbox, config = self.outbox(Path(directory), config_value(channels=[local], lease_seconds=90))
+            alert_delivery.enqueue_test_delivery(outbox, config, "local-mail", "local-route", "test", NOW)
+            task, = outbox.claim_due(NOW, "test-worker", 1)
+            secret_resolver = mock.Mock(side_effect=AssertionError("unexpected credential lookup"))
+            with mock.patch.object(alert_delivery.ssl, "create_default_context") as context:
+                result = alert_delivery.dispatch_task(
+                    config, task, secret_resolver=secret_resolver,
+                    adapters={"smtp": alert_delivery.SmtpAdapter(smtp_factory=lambda *a, **kw: client)},
+                )
+            self.assertEqual(result, alert_delivery.DeliveryResult.success(250))
+            context.assert_called_once_with(cafile="/etc/monitor/local-mail-ca.pem")
+            client.starttls.assert_called_once_with(context=context.return_value)
+            client.login.assert_not_called()
+            client.send_message.assert_called_once()
+            secret_resolver.assert_not_called()
+
+    def test_no_credentials_require_an_explicit_loopback_smtp_channel(self):
+        for host, user in (("mail.example.test", ""), ("localhost", ""), ("127.0.0.1", "user")):
+            with self.subTest(host=host, user=user):
+                local = channel("mail", "smtp")
+                local["secretRef"] = None
+                local["settings"].update(host=host, username=user)
+                with self.assertRaises(ValueError):
+                    alert_delivery.parse_delivery_config(config_value(channels=[local], lease_seconds=90))
+        local = channel("mail", "smtp")
+        local["settings"]["caFile"] = "relative.crt"
+        with self.assertRaises(ValueError):
+            alert_delivery.parse_delivery_config(config_value(channels=[local], lease_seconds=90))
+        webhook = channel("hook", "webhook")
+        webhook["secretRef"] = None
+        with self.assertRaises(ValueError):
+            alert_delivery.parse_delivery_config(config_value(channels=[webhook], lease_seconds=90))
+
     def test_smtp_lease_budget_counts_tls_and_every_recipient(self):
         smtp_channel = channel("smtp-mail", "smtp", secret_key="SMTP_SECRET")
         smtp_channel["timeoutSeconds"] = 5
