@@ -111,13 +111,13 @@ outbox, delivery log, test output, or exception text. This is a reference-based
 fail-closed design because the repository has no encryption-key lifecycle or
 KMS integration; it does not claim application-managed encryption at rest.
 
-An SMTP channel delivering directly to a local mailbox can use the literal host
-`127.0.0.1`, an empty `settings.username`, and JSON `null` for `secretRef`.
-The worker verifies TLS in both STARTTLS and implicit mode. For a private
-certificate authority, set `settings.caFile` to the absolute path of its public
-PEM certificate in a directory visible to the worker. A private key is never
-needed. The local mail server controls which recipients it accepts. Remote
-SMTP hosts continue to require a credential reference.
+For self-hosted SMTP, configure the authenticated submission listener, use the
+dedicated sender address for `settings.username` and `settings.from`, and point
+`secretRef` at the worker's password file. Set `settings.to` to the destination
+mailbox. For a private certificate authority, set `settings.caFile` to the
+absolute path of its public PEM certificate in a directory visible to the worker.
+The worker verifies the server certificate in both implicit TLS and STARTTLS modes.
+Use a delivery-only test to confirm receipt in the destination inbox.
 
 ## HTTPS egress boundary
 

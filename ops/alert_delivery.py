@@ -109,7 +109,7 @@ class ChannelConfig:
     max_attempts: int
     base_backoff_seconds: float
     max_backoff_seconds: float
-    secret_ref: SecretRef | None
+    secret_ref: SecretRef
     settings: Mapping[str, Any]
 
 
@@ -415,13 +415,6 @@ def parse_delivery_config(value: Any) -> DeliveryConfig:
         seen_channels.add(channel_id)
         base = _finite(raw.get("baseBackoffSeconds"), f"{field}.baseBackoffSeconds", 0.25, 3600)
         maximum = _finite(raw.get("maxBackoffSeconds"), f"{field}.maxBackoffSeconds", base, 86_400)
-        settings = _settings(str(kind), raw.get("settings"), f"{field}.settings")
-        if (raw.get("secretRef") is None and kind == "smtp"
-                and settings["host"] == "127.0.0.1" and settings["username"] == ""):
-            # Local mail delivery still verifies TLS and the recipient through the MTA.
-            secret_ref = None
-        else:
-            secret_ref = _parse_secret_ref(raw.get("secretRef"), f"{field}.secretRef")
         channels.append(ChannelConfig(
             channel_id=channel_id,
             kind=str(kind),
@@ -430,8 +423,8 @@ def parse_delivery_config(value: Any) -> DeliveryConfig:
             max_attempts=_integer(raw.get("maxAttempts"), f"{field}.maxAttempts", 1, 12),
             base_backoff_seconds=base,
             max_backoff_seconds=maximum,
-            secret_ref=secret_ref,
-            settings=settings,
+            secret_ref=_parse_secret_ref(raw.get("secretRef"), f"{field}.secretRef"),
+            settings=_settings(str(kind), raw.get("settings"), f"{field}.settings"),
         ))
 
     required_lease = max(
@@ -1956,8 +1949,7 @@ class SmtpAdapter:
             if settings["tlsMode"] == "starttls":
                 client.starttls(context=context)
                 client.ehlo()
-            if channel.secret_ref is not None:
-                client.login(settings["username"], secret)
+            client.login(settings["username"], secret)
             refusals = client.send_message(message)
             return (
                 _classify_smtp_recipient_refusals(refusals)
@@ -2131,7 +2123,7 @@ def dispatch_task(
     try:
         def deliver() -> DeliveryResult:
             payload = _validated_payload(task)
-            secret = secret_resolver(channel.secret_ref) if channel.secret_ref is not None else ""
+            secret = secret_resolver(channel.secret_ref)
             return adapter.send(channel, task, payload, secret)
 
         return _call_with_delivery_deadline(config, channel, deliver)
